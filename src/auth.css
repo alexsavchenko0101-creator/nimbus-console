@@ -1,0 +1,952 @@
+/* ========================================
+   NIMBUS CONSOLE - AUTHENTICATION
+   Professional-grade auth interface
+   ======================================== */
+
+/* ========================================
+   AUTH GATE LAYOUT
+   ======================================== */
+
+.account-gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+  background: var(--color-bg-base);
+  position: relative;
+  overflow: hidden;
+}
+
+/* Ambient Background Glow */
+.account-gate::before {
+  content: '';
+  position: absolute;
+  width: 1000px;
+  height: 1000px;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.02) 0%,
+    transparent 70%
+  );
+  top: -500px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0.6;
+  filter: blur(100px);
+  animation: authGlow 10s ease-in-out infinite;
+}
+
+@keyframes authGlow {
+  0%, 100% {
+    opacity: 0.4;
+    transform: translateX(-50%) scale(1);
+  }
+  50% {
+    opacity: 0.7;
+    transform: translateX(-50%) scale(1.1);
+  }
+}
+
+/* ========================================
+   LOGIN CARD
+   ======================================== */
+
+.account-login-card {
+  width: min(100%, 460px);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-2xl);
+  padding: 48px 40px 40px;
+  box-shadow: var(--shadow-2xl);
+  position: relative;
+  z-index: var(--z-base);
+  animation: authSlideUp 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes authSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(32px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Subtle card gradient overlay */
+.account-login-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    transparent 50%
+  );
+  border-radius: var(--radius-2xl);
+  pointer-events: none;
+}
+
+/* ========================================
+   BRAND IN AUTH
+   ======================================== */
+
+.account-gate-brand {
+  margin-bottom: 32px;
+  opacity: 0;
+  animation: authFadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1) 0.2s forwards;
+}
+
+@keyframes authFadeIn {
+  to {
+    opacity: 1;
+  }
+}
+
+.account-gate-brand .brand-mark {
+  width: 36px;
+  height: 36px;
+  filter: drop-shadow(0 2px 8px rgba(255, 255, 255, 0.15));
+}
+
+.account-gate-brand .brand-name {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+/* ========================================
+   AUTH FORM HEADER
+   ======================================== */
+
+.account-login-card .eyebrow {
+  color: var(--color-text-quaternary);
+  margin-bottom: 16px;
+  opacity: 0;
+  animation: authFadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1) 0.3s forwards;
+}
+
+.account-login-card h1 {
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  margin: 0 0 12px;
+  opacity: 0;
+  animation: authFadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1) 0.4s forwards;
+}
+
+.account-login-card > p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  margin: 0 0 36px;
+  opacity: 0;
+  animation: authFadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1) 0.5s forwards;
+}
+
+/* ========================================
+   AUTH FORM
+   ======================================== */
+
+.account-login-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  opacity: 0;
+  animation: authFadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1) 0.6s forwards;
+  position: relative;
+}
+
+.account-login-card .field {
+  position: relative;
+}
+
+.account-login-card .field > label,
+.account-login-card .field > div {
+  position: relative;
+}
+
+.account-login-card .field > span {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  margin-bottom: 8px;
+}
+
+.account-login-card .field > span i {
+  font-style: normal;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.account-login-card .field input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  transition: all var(--transition-fast);
+  outline: none;
+}
+
+.account-login-card .field input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.account-login-card .field input:hover {
+  background: rgba(0, 0, 0, 0.4);
+  border-color: var(--color-border-strong);
+}
+
+.account-login-card .field input:focus {
+  background: rgba(0, 0, 0, 0.5);
+  border-color: var(--color-border-active);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08);
+  transform: translateY(-1px);
+}
+
+/* Input States */
+.account-login-card .field input.input-error {
+  border-color: var(--color-error);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.account-login-card .field input.input-error:focus {
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.1);
+}
+
+.account-login-card .field input.input-valid {
+  border-color: var(--color-success);
+  background: rgba(16, 185, 129, 0.03);
+}
+
+/* Field Validation Icon */
+.field-validation-icon {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.field-validation-icon.show {
+  opacity: 1;
+}
+
+.field-validation-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.field-validation-icon.valid {
+  color: var(--color-success);
+}
+
+.field-validation-icon.invalid {
+  color: var(--color-error);
+}
+
+/* Field Hints */
+.field-inline-hint {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.field-inline-error {
+  font-size: 11px;
+  color: var(--color-error);
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  animation: errorShake 0.4s ease;
+}
+
+@keyframes errorShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
+/* ========================================
+   PASSWORD STRENGTH INDICATOR
+   ======================================== */
+
+.password-strength {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.password-strength-bar {
+  flex: 1;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  position: relative;
+}
+
+.password-strength-fill {
+  height: 100%;
+  transition: width var(--transition-base), background-color var(--transition-base);
+  border-radius: var(--radius-full);
+}
+
+.password-strength-fill.weak {
+  background: var(--color-error);
+  width: 33%;
+}
+
+.password-strength-fill.medium {
+  background: var(--color-warning);
+  width: 66%;
+}
+
+.password-strength-fill.strong {
+  background: var(--color-success);
+  width: 100%;
+}
+
+.password-strength-label {
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+  transition: color var(--transition-fast);
+}
+
+.password-strength-label.weak {
+  color: var(--color-error);
+}
+
+.password-strength-label.medium {
+  color: var(--color-warning);
+}
+
+.password-strength-label.strong {
+  color: var(--color-success);
+}
+
+/* ========================================
+   REMEMBER ME CHECKBOX
+   ======================================== */
+
+.remember-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 0;
+  cursor: pointer;
+  user-select: none;
+  transition: all var(--transition-fast);
+}
+
+.remember-checkbox:hover {
+  opacity: 0.9;
+}
+
+/* Hide native checkbox */
+.remember-checkbox input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Custom checkbox */
+.remember-checkbox input[type="checkbox"] + label {
+  position: relative;
+  padding-left: 30px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: color var(--transition-fast);
+  line-height: 20px;
+}
+
+.remember-checkbox input[type="checkbox"] + label::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--color-border-default);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.3);
+  transition: all var(--transition-fast);
+}
+
+.remember-checkbox input[type="checkbox"] + label::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  transform: translateY(-50%) scale(0) rotate(-45deg);
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid #0a0b0d;
+  border-bottom: 2px solid #0a0b0d;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transform-origin: center;
+}
+
+.remember-checkbox:hover input[type="checkbox"] + label::before {
+  border-color: var(--color-border-strong);
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.remember-checkbox input[type="checkbox"]:checked + label {
+  color: var(--color-text-primary);
+}
+
+.remember-checkbox input[type="checkbox"]:checked + label::before {
+  background: linear-gradient(135deg, #ffffff 0%, #e5e7eb 100%);
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: 0 2px 8px rgba(255, 255, 255, 0.15);
+}
+
+.remember-checkbox input[type="checkbox"]:checked + label::after {
+  transform: translateY(-50%) scale(1) rotate(-45deg);
+}
+
+.remember-checkbox input[type="checkbox"]:focus + label::before {
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08);
+}
+
+/* ========================================
+   SUBMIT BUTTON
+   ======================================== */
+
+.account-submit {
+  height: 48px !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  margin-top: 12px;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff 0%, #e5e7eb 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  color: #0a0b0d !important;
+  box-shadow: 0 4px 16px rgba(255, 255, 255, 0.15), inset 0 1px 2px rgba(255, 255, 255, 0.4) !important;
+}
+
+.account-submit::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.4),
+    transparent
+  );
+  transition: left 0.6s ease;
+}
+
+.account-submit:hover {
+  background: linear-gradient(135deg, #ffffff 0%, #f3f4f6 100%) !important;
+  transform: translateY(-2px) !important;
+  box-shadow: 0 6px 24px rgba(255, 255, 255, 0.25), inset 0 1px 3px rgba(255, 255, 255, 0.5) !important;
+}
+
+.account-submit:hover::before {
+  left: 100%;
+}
+
+.account-submit:active {
+  transform: translateY(-1px) !important;
+}
+
+.account-submit:disabled {
+  opacity: 0.5 !important;
+  cursor: not-allowed !important;
+}
+
+/* ========================================
+   MODE TOGGLE
+   ======================================== */
+
+.account-mode-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  padding: 18px 0 0;
+  margin-top: 24px;
+  border-top: 1px solid var(--color-border-subtle);
+  width: 100%;
+  text-align: center;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.account-mode-toggle:hover {
+  color: var(--color-text-primary);
+  transform: translateY(-1px);
+}
+
+/* ========================================
+   FOOTER NOTE
+   ======================================== */
+
+.account-login-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--color-border-subtle);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.account-login-note svg {
+  color: var(--color-text-secondary);
+  flex-shrink: 0;
+}
+
+/* ========================================
+   ACCOUNT MODAL
+   ======================================== */
+
+.account-modal {
+  width: min(100%, 640px);
+  max-height: min(94vh, 920px);
+}
+
+/* Account Summary Card */
+.account-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 22px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  margin-bottom: 28px;
+  transition: all var(--transition-fast);
+}
+
+.account-summary:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.account-avatar {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.1);
+  border: 2px solid var(--color-border-strong);
+  color: var(--color-text-primary);
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--font-sans);
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+
+.account-summary > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.account-summary strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-summary small {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ========================================
+   WALLET CARD
+   ======================================== */
+
+.wallet-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xl);
+  padding: 24px 26px;
+  margin-bottom: 20px;
+  position: relative;
+  overflow: hidden;
+  transition: all var(--transition-base);
+}
+
+.wallet-card:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.wallet-card::before {
+  content: '';
+  position: absolute;
+  top: -50%;
+  right: -20%;
+  width: 300px;
+  height: 300px;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.05) 0%,
+    transparent 70%
+  );
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--transition-base);
+}
+
+.wallet-card:hover::before {
+  opacity: 1;
+}
+
+.wallet-card > div:first-child {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  position: relative;
+  z-index: var(--z-base);
+}
+
+.wallet-card .eyebrow {
+  color: var(--color-text-tertiary);
+  margin-bottom: 10px;
+}
+
+.wallet-card strong {
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--color-text-primary);
+  display: block;
+  font-family: var(--font-sans);
+}
+
+.wallet-balance-chart {
+  width: 72px;
+  height: 44px;
+}
+
+.plan-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  margin-top: 12px;
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  position: relative;
+  z-index: var(--z-base);
+}
+
+.wallet-note {
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+  line-height: 1.6;
+  margin: 16px 0 0;
+}
+
+/* ========================================
+   INVITE SECTION
+   ======================================== */
+
+.invite-section {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 28px;
+  margin-top: 32px;
+}
+
+.invite-form {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  margin: 16px 0 24px;
+}
+
+.invite-form .field {
+  flex: 1;
+}
+
+.invite-form .button {
+  flex-shrink: 0;
+  height: 38px;
+}
+
+.invite-code-card {
+  padding: 18px 20px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--color-border-default);
+  border-left: 3px solid var(--color-accent);
+  border-radius: var(--radius-lg);
+  margin-bottom: 24px;
+  animation: authSlideUp 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.invite-code-card small {
+  display: block;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  margin-bottom: 12px;
+}
+
+.invite-code-card code {
+  display: block;
+  font-size: 16px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  letter-spacing: 0.05em;
+  color: var(--color-text-primary);
+  padding: 14px 16px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  margin: 12px 0 16px;
+  user-select: all;
+}
+
+/* ========================================
+   INVITE HISTORY
+   ======================================== */
+
+.invite-history {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 20px;
+  margin-top: 28px;
+}
+
+.invite-history > span {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-quaternary);
+  margin-bottom: 16px;
+}
+
+.invite-history > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  transition: all var(--transition-fast);
+}
+
+.invite-history > div:hover {
+  background: rgba(255, 255, 255, 0.02);
+  transform: translateX(2px);
+}
+
+.invite-history > div:last-child {
+  border-bottom: none;
+}
+
+.invite-history strong {
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--color-text-primary);
+}
+
+.invite-history small {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+/* ========================================
+   WALLET USERS
+   ======================================== */
+
+.wallet-users {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 24px;
+  margin-top: 28px;
+}
+
+.wallet-user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  transition: all var(--transition-fast);
+}
+
+.wallet-user-row:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.wallet-user-row:last-child {
+  border-bottom: none;
+}
+
+.wallet-user-row > div:first-child {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wallet-user-row strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-user-row small {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-credit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.wallet-credit input {
+  width: 100px;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  transition: all var(--transition-fast);
+}
+
+.wallet-credit input:hover {
+  border-color: var(--color-border-strong);
+}
+
+.wallet-credit input:focus {
+  border-color: var(--color-border-active);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.wallet-credit .button {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+/* ========================================
+   RESPONSIVE
+   ======================================== */
+
+@media (max-width: 600px) {
+  .account-gate {
+    padding: 24px 16px;
+  }
+
+  .account-login-card {
+    padding: 36px 28px 32px;
+  }
+
+  .account-login-card h1 {
+    font-size: 28px;
+  }
+
+  .account-modal {
+    padding: 24px 20px 20px;
+  }
+
+  .account-avatar {
+    width: 44px;
+    height: 44px;
+    font-size: 18px;
+  }
+
+  .wallet-card strong {
+    font-size: 32px;
+  }
+
+  .invite-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .invite-form .button {
+    width: 100%;
+  }
+
+  .wallet-user-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .wallet-credit {
+    width: 100%;
+  }
+
+  .wallet-credit input {
+    flex: 1;
+  }
+}

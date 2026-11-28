@@ -1,0 +1,89 @@
+{
+  "name": "claude-remote-console",
+  "version": "0.8.0",
+  "productName": "Nimbus Console",
+  "main": "desktop/main.cjs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "server": "node server.mjs",
+    "start": "npm run build && NODE_ENV=production node server.mjs",
+    "test": "node --test test/*.test.mjs services/nimbus-api/test/*.test.mjs",
+    "build": "vite build",
+    "desktop:dev": "npm run build && electron .",
+    "desktop:mac": "npm run build && node scripts/prepare-desktop.mjs && electron-builder --mac dmg --arm64"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "express": "^5.1.0",
+    "node-pty": "^1.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "ws": "^8.18.0"
+  },
+  "build": {
+    "appId": "com.nimbus.console",
+    "productName": "Nimbus Console",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/staging/backend",
+        "to": "backend"
+      },
+      {
+        "from": "desktop/staging/backend/node_modules",
+        "to": "backend/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "desktop/staging/runtime/node",
+        "to": "runtime/node"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg"
+      ],
+      "icon": "desktop/icon.icns",
+      "identity": null
+    },
+    "dmg": {
+      "title": "Nimbus Console",
+      "contents": [
+        {
+          "x": 160,
+          "y": 190,
+          "type": "file"
+        },
+        {
+          "x": 440,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "artifactName": "Nimbus-Console-${version}-${arch}.${ext}"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.3.0"
+  }
+}

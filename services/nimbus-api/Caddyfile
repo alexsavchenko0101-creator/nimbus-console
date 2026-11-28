@@ -1,0 +1,15 @@
+{
+	email {$CADDY_EMAIL}
+	default_sni 195.208.119.207
+}
+
+{$NIMBUS_PUBLIC_HOST} {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	reverse_proxy api:8080 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,29 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('nimbusDesktop', Object.freeze({
+  platform: process.platform === 'darwin' ? 'mac' : process.platform === 'linux' ? 'linux' : 'other',
+  arch: process.arch,
+  openAuthBrowser: (url, socksPort, claudeProxyPort, claudeProxyUsername, claudeProxyPassword) => ipcRenderer.invoke('nimbus:open-auth-browser', { url, socksPort, claudeProxyPort, claudeProxyUsername, claudeProxyPassword }),
+  closeAuthBrowser: () => ipcRenderer.invoke('nimbus:close-auth-browser'),
+  onAuthBrowserClosed: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('nimbus:auth-browser-closed', listener);
+    return () => ipcRenderer.removeListener('nimbus:auth-browser-closed', listener);
+  },
+  selectProjectDirectory: () => ipcRenderer.invoke('nimbus:select-project-directory'),
+  createProjectDirectory: name => ipcRenderer.invoke('nimbus:create-project-directory', name),
+  login: credentials => ipcRenderer.invoke('nimbus:login', credentials),
+  register: credentials => ipcRenderer.invoke('nimbus:register', credentials),
+  logout: () => ipcRenderer.invoke('nimbus:logout'),
+  openExternal: url => ipcRenderer.invoke('nimbus:open-external', url),
+  openClaudeTerminal: (projectPath, model) => ipcRenderer.invoke('nimbus:open-claude-terminal', { projectPath, model }),
+  listMcpServers: () => ipcRenderer.invoke('nimbus:mcp-list'),
+  addMcpServer: server => ipcRenderer.invoke('nimbus:mcp-add', server),
+  removeMcpServer: id => ipcRenderer.invoke('nimbus:mcp-remove', id),
+  setMcpServerEnabled: (id, enabled) => ipcRenderer.invoke('nimbus:mcp-enable', { id, enabled }),
+  connectMcpServer: id => ipcRenderer.invoke('nimbus:mcp-connect', id),
+  disconnectMcpServer: id => ipcRenderer.invoke('nimbus:mcp-disconnect', id),
+  windowMinimize: () => ipcRenderer.invoke('nimbus:window-minimize'),
+  windowMaximize: () => ipcRenderer.invoke('nimbus:window-maximize'),
+  windowClose: () => ipcRenderer.invoke('nimbus:window-close')
+}));

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+service_dir="$(cd "$(dirname "$0")" && pwd)"
+target="${1:-}"
+ssh_port="${2:-22}"
+remote_dir="/opt/nimbus-api"
+
+if [[ -z "$target" || ! "$target" =~ ^([[:alnum:]_.-]+@)?[[:alnum:].-]+$ || ! "$ssh_port" =~ ^[0-9]{1,5}$ || "$ssh_port" -lt 1 || "$ssh_port" -gt 65535 ]]; then
+  echo "Usage: $0 user@server-ip-or-host [ssh-port]" >&2
+  echo "Use a clean VPS, or verify an existing host has room and a non-conflicting HTTPS route." >&2
+  exit 2
+fi
+if [[ "$target" != root@* ]]; then
+  echo "Connect as root on the new VPS so the script can install Docker and configure /opt/nimbus-api." >&2
+  exit 2
+fi
+command -v ssh >/dev/null || { echo "Install OpenSSH client first." >&2; exit 1; }
+command -v rsync >/dev/null || { echo "Install rsync first." >&2; exit 1; }
+
+echo "Checking the clean VPS and installing Docker Engine if needed."
+ssh -p "$ssh_port" "$target" 'bash -s' <<'REMOTE'
+set -euo pipefail
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Log in as root to provision this clean VPS." >&2
+  exit 1
+fi
+if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
+  exit 0
+fi
+. /etc/os-release
+case "$ID" in
+  ubuntu)
+    docker_repo="https://download.docker.com/linux/ubuntu"
+    docker_suite="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+    ;;
+  debian)
+    docker_repo="https://download.docker.com/linux/debian"
+    docker_suite="$VERSION_CODENAME"
+    ;;
+  *)
+    echo "Use a supported Ubuntu or Debian VPS image." >&2
+    exit 1
+    ;;
+esac
+apt-get update
+apt-get install -y ca-certificates curl rsync
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "$docker_repo/gpg" -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
+  "$docker_repo" "$docker_suite" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+docker compose version
+REMOTE
+
+echo "Copying Nimbus API files to $target:$remote_dir (the remote .env is excluded)."
+ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p '$remote_dir'"
+rsync -az \
+  -e "ssh -p $ssh_port -o ConnectTimeout=8" \
+  --exclude='.env' \
+  --exclude='node_modules/' \
+  --exclude='.git/' \
+  --exclude='*.log' \
+  "$service_dir/" "$target:$remote_dir/"
+
+echo "Open the remote environment file and enter APINET_API_KEY, owner credentials, and reviewed model rates."
+ssh -p "$ssh_port" -t "$target" "cd '$remote_dir' && if [ ! -f .env ]; then cp deploy.env.example .env; fi && chmod 600 .env && vi .env"
+
+echo "Applying the Nimbus API migrations and starting the API."
+ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose config --quiet && docker compose up -d db && for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql; do docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"' < 'migrations/'\$migration || exit 1; done && docker compose up -d --build"
+
+echo "Waiting for HTTPS health check."
+ssh -p "$ssh_port" "$target" "cd '$remote_dir' && PUBLIC_HOST=\$(awk -F= '\$1==\"NIMBUS_PUBLIC_HOST\" {print \$2; exit}' .env) && for attempt in \$(seq 1 24); do if curl --silent --show-error --fail --resolve \"\$PUBLIC_HOST:443:127.0.0.1\" \"https://\$PUBLIC_HOST/health\" >/dev/null; then echo \"Nimbus API is ready: https://\$PUBLIC_HOST\"; exit 0; fi; sleep 5; done; docker compose ps; docker compose logs --tail 40 api caddy; exit 1"

@@ -1,0 +1,27 @@
+[Unit]
+Description=Nimbus Console Server
+Documentation=https://github.com/yourusername/nimbus-console
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/var/www/nimbus-console
+Environment=NODE_ENV=production
+Environment=PORT=4178
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nimbus-console
+
+# Security
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/nimbus-console
+
+[Install]
+WantedBy=multi-user.target

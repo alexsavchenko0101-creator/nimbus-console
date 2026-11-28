@@ -1,0 +1,94 @@
+<svg viewBox="0 0 1600 1000" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1600" height="1000" fill="#000000"/>
+  
+  <ellipse cx="1200" cy="200" rx="400" ry="400" fill="#1a1a1a" opacity="0.4"/>
+  
+  <rect x="0" y="0" width="276" height="1000" fill="#0a0a0a"/>
+  <line x1="276" y1="0" x2="276" y2="1000" stroke="#2a2a2a" stroke-width="1"/>
+  
+  <rect x="22" y="28" width="17" height="17" rx="4" fill="#ffffff"/>
+  <rect x="43" y="28" width="17" height="17" rx="4" fill="#d0d0d0"/>
+  <rect x="22" y="49" width="17" height="17" rx="4" fill="#c8c8c8"/>
+  <rect x="43" y="49" width="17" height="17" rx="4" fill="#e0e0e0"/>
+  
+  <text x="74" y="47" font-family="sans-serif" font-size="19" font-weight="bold" fill="#f5f5f5">nimbus</text>
+  <text x="156" y="47" font-family="sans-serif" font-size="19" fill="#888888"> / console</text>
+  
+  <line x1="20" y1="90" x2="256" y2="90" stroke="#222222" stroke-width="1"/>
+  
+  <rect x="18" y="108" width="240" height="46" rx="13" fill="#ffffff"/>
+  <text x="138" y="136" font-family="sans-serif" font-size="14" font-weight="bold" fill="#000000" text-anchor="middle">+ Новый чат</text>
+  
+  <text x="28" y="192" font-family="sans-serif" font-size="11" font-weight="bold" fill="#888888">ПРОЕКТЫ</text>
+  
+  <rect x="18" y="210" width="240" height="54" rx="11" fill="#1a1a1a" stroke="#444444" stroke-width="1"/>
+  <rect x="29" y="221" width="34" height="34" rx="9" fill="#2a2a2a" stroke="#444444" stroke-width="1"/>
+  <circle cx="46" cy="238" r="5" fill="#ffffff" opacity="0.6"/>
+  <text x="75" y="237" font-family="sans-serif" font-size="13" fill="#f5f5f5">Nimbus Console</text>
+  <text x="75" y="253" font-family="sans-serif" font-size="11" fill="#888888">Local Project</text>
+  
+  <rect x="18" y="274" width="240" height="54" rx="11" fill="#0d0d0d"/>
+  <rect x="29" y="285" width="34" height="34" rx="9" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <circle cx="46" cy="302" r="5" fill="#999999" opacity="0.4"/>
+  <text x="75" y="301" font-family="sans-serif" font-size="13" fill="#cccccc">API Gateway</text>
+  <text x="75" y="317" font-family="sans-serif" font-size="11" fill="#777777">Remote Server</text>
+  
+  <rect x="276" y="0" width="1324" height="1000" fill="#0d0d0d"/>
+  
+  <rect x="276" y="0" width="1324" height="58" fill="#121212"/>
+  <line x1="276" y1="58" x2="1600" y2="58" stroke="#222222" stroke-width="1"/>
+  
+  <rect x="1230" y="13" width="160" height="32" rx="6" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <text x="1250" y="34" font-family="sans-serif" font-size="10" fill="#aaa">Claude 3.5 Sonnet</text>
+  
+  <circle cx="1420" cy="29" r="16" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <circle cx="1416" cy="29" r="2" fill="#aaa"/>
+  <circle cx="1420" cy="29" r="2" fill="#aaa"/>
+  <circle cx="1424" cy="29" r="2" fill="#aaa"/>
+  
+  <rect x="1460" y="13" width="110" height="32" rx="20" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <circle cx="1476" cy="29" r="3" fill="#ffffff" opacity="0.3"/>
+  <text x="1488" y="34" font-family="sans-serif" font-size="10" fill="#999">Connected</text>
+  
+  <rect x="740" y="140" width="440" height="72" rx="22" fill="#ffffff"/>
+  <text x="762" y="170" font-family="sans-serif" font-size="14" fill="#000000">Давай разработаем уникальный дизайн</text>
+  <text x="762" y="192" font-family="sans-serif" font-size="14" fill="#000000">для нашей консоли</text>
+  
+  <rect x="600" y="244" width="38" height="38" rx="11" fill="#ffffff"/>
+  <text x="619" y="270" font-family="sans-serif" font-size="16" font-weight="bold" fill="#000000" text-anchor="middle">N</text>
+  
+  <rect x="652" y="244" width="486" height="130" rx="22" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <text x="672" y="274" font-family="sans-serif" font-size="14" font-weight="bold" fill="#f5f5f5">Создал Nebula Dark - Pure Black Edition!</text>
+  <text x="672" y="300" font-family="sans-serif" font-size="14" fill="#cccccc">Основные изменения:</text>
+  <text x="672" y="324" font-family="sans-serif" font-size="14" fill="#aaa">• Чисто черный фон без синих оттенков</text>
+  <text x="672" y="348" font-family="sans-serif" font-size="14" fill="#aaa">• Белые градиенты вместо голубых</text>
+  
+  <rect x="600" y="406" width="38" height="38" rx="11" fill="#ffffff"/>
+  <text x="619" y="432" font-family="sans-serif" font-size="16" font-weight="bold" fill="#000000" text-anchor="middle">N</text>
+  
+  <rect x="652" y="406" width="486" height="96" rx="22" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <text x="672" y="436" font-family="sans-serif" font-size="14" font-weight="bold" fill="#f5f5f5">Исправлено:</text>
+  <text x="672" y="460" font-family="sans-serif" font-size="14" fill="#aaa">✅ Убрано дублирование логотипа</text>
+  <text x="672" y="484" font-family="sans-serif" font-size="14" fill="#aaa">✅ Панель как в текущем приложении</text>
+  
+  <rect x="652" y="534" width="486" height="80" rx="13" fill="#050505" stroke="#333333" stroke-width="1"/>
+  <text x="670" y="562" font-family="monospace" font-size="12" fill="#4af">.chat-toolbar</text>
+  <text x="770" y="562" font-family="monospace" font-size="12" fill="#f5f5f5">.brand {</text>
+  <text x="686" y="582" font-family="monospace" font-size="12" fill="#fc8">display:</text>
+  <text x="762" y="582" font-family="monospace" font-size="12" fill="#8f8">none</text>
+  <text x="814" y="582" font-family="monospace" font-size="12" fill="#f5f5f5">!important;</text>
+  <text x="670" y="602" font-family="monospace" font-size="12" fill="#f5f5f5">}</text>
+  
+  <rect x="276" y="942" width="1324" height="58" fill="#121212"/>
+  <line x1="276" y1="942" x2="1600" y2="942" stroke="#222222" stroke-width="1"/>
+  
+  <rect x="600" y="956" width="460" height="30" rx="8" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <text x="618" y="977" font-family="sans-serif" font-size="13" fill="#666">Введите сообщение...</text>
+  
+  <rect x="1076" y="956" width="62" height="30" rx="7" fill="#ffffff"/>
+  <text x="1107" y="977" font-family="sans-serif" font-size="10" font-weight="bold" fill="#000" text-anchor="middle">Send</text>
+  
+  <circle cx="1360" cy="400" r="3" fill="#ffffff" opacity="0.2"/>
+  <circle cx="1480" cy="620" r="2" fill="#ffffff" opacity="0.15"/>
+  <circle cx="1040" cy="280" r="2.5" fill="#ffffff" opacity="0.18"/>
+</svg>

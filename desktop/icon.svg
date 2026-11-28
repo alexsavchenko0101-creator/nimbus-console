@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="icon-bg" x1="120" y1="70" x2="900" y2="950" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#202734"/>
+      <stop offset=".48" stop-color="#0d1118"/>
+      <stop offset="1" stop-color="#07090d"/>
+    </linearGradient>
+    <radialGradient id="icon-ambient" cx="0" cy="0" r="1" gradientTransform="matrix(0 530 -530 0 710 210)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#dceaff" stop-opacity=".23"/>
+      <stop offset="1" stop-color="#c5dcff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nimbus-mark" x1="14" y1="17" x2="60" y2="49" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".52" stop-color="#eaf2ff"/>
+      <stop offset="1" stop-color="#aebed4"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#icon-bg)"/>
+  <rect width="1024" height="1024" rx="224" fill="url(#icon-ambient)"/>
+  <rect x="90" y="90" width="844" height="844" rx="188" fill="#fff" fill-opacity=".018" stroke="#e6f0ff" stroke-opacity=".16" stroke-width="3"/>
+  <g transform="translate(24 132) scale(13.2)">
+    <path d="M13 48V23.5c0-6 7.5-8.6 11.2-4.7l21.3 22.4c4.1 4.3 11.5 1.4 11.5-4.5V15" fill="none" stroke="url(#nimbus-mark)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M17.2 24.1c0-2.1 2.6-3 4-1.5l21.9 23c2.1 2.2 5.6 2.6 8.2 1" fill="none" stroke="#fff" stroke-opacity=".56" stroke-width="1.15" stroke-linecap="round"/>
+    <path d="M49 9.5c.6 3.1 2 4.5 5.1 5.1-3.1.6-4.5 2-5.1 5.1-.6-3.1-2-4.5-5.1-5.1 3.1-.6 4.5-2 5.1-5.1Z" fill="#fff"/>
+  </g>
+</svg>

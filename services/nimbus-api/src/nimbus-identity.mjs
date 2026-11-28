@@ -1,0 +1,512 @@
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scrypt = promisify(scryptCallback);
+const SESSION_DAYS = 30;
+const MAX_CREDIT_KOPECKS = 100_000_000;
+
+function digest(value) { return createHash('sha256').update(value).digest('hex'); }
+function cleanUser(row, balanceKopecks = 0) {
+  return {
+    id: row.id,
+    email: row.email,
+    role: row.role,
+    createdAt: new Date(row.created_at).toISOString(),
+    balance: { currency: 'RUB', amountKopecks: Number(balanceKopecks) }
+  };
+}
+function creditAmount(value) {
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > MAX_CREDIT_KOPECKS) throw new Error('Укажите сумму от 0 до 1 000 000 ₽ в копейках.');
+  return amount;
+}
+function tokenCount(value) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 0 || number > 2_000_000) throw new Error('Некорректный объём токенов.');
+  return number;
+}
+function costForTokens(inputTokens, outputTokens, rate, cacheCreationTokens = 0, cacheReadTokens = 0, cacheCreation5mTokens = null, cacheCreation1hTokens = null) {
+  const inputRate = Number(rate?.inputKopecksPerMillion);
+  const outputRate = Number(rate?.outputKopecksPerMillion);
+  const cacheWrite5mRate = Number(rate?.cacheWrite5mKopecksPerMillion || rate?.cacheWriteKopecksPerMillion || 0);
+  const cacheWrite1hRate = Number(rate?.cacheWrite1hKopecksPerMillion || rate?.cacheWriteKopecksPerMillion || 0);
+  const cacheReadRate = Number(rate?.cacheReadKopecksPerMillion || 0);
+  if (!Number.isSafeInteger(inputRate) || inputRate < 1 || !Number.isSafeInteger(outputRate) || outputRate < 1) throw new Error('Для этой модели не задан тариф Nimbus.');
+
+  let cost = Math.ceil(inputTokens * inputRate / 1_000_000) + Math.ceil(outputTokens * outputRate / 1_000_000);
+  if (Number.isSafeInteger(cacheCreation5mTokens) || Number.isSafeInteger(cacheCreation1hTokens)) {
+    const cache5m = Number.isSafeInteger(cacheCreation5mTokens) ? tokenCount(cacheCreation5mTokens) : 0;
+    const cache1h = Number.isSafeInteger(cacheCreation1hTokens) ? tokenCount(cacheCreation1hTokens) : 0;
+    if (cacheWrite5mRate > 0 && cache5m > 0) cost += Math.ceil(cache5m * cacheWrite5mRate / 1_000_000);
+    if (cacheWrite1hRate > 0 && cache1h > 0) cost += Math.ceil(cache1h * cacheWrite1hRate / 1_000_000);
+  } else if (Number(rate?.cacheWriteKopecksPerMillion) > 0 && cacheCreationTokens > 0) {
+    cost += Math.ceil(cacheCreationTokens * Number(rate.cacheWriteKopecksPerMillion) / 1_000_000);
+  }
+  if (cacheReadRate > 0 && cacheReadTokens > 0) cost += Math.ceil(cacheReadTokens * cacheReadRate / 1_000_000);
+  return cost;
+}
+
+export function normalizeEmail(value) {
+  if (typeof value !== 'string') throw new Error('Введите корректный email.');
+  const email = value.trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Введите корректный email.');
+  return email;
+}
+
+async function passwordHash(password) {
+  if (typeof password !== 'string' || password.length < 12 || Buffer.byteLength(password) > 1024 || /[\0\r\n]/.test(password)) {
+    throw new Error('Пароль должен содержать не менее 12 символов.');
+  }
+  const salt = randomBytes(16);
+  const hash = await scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return `${salt.toString('hex')}:${Buffer.from(hash).toString('hex')}`;
+}
+
+async function verifyPassword(password, stored) {
+  if (typeof password !== 'string' || Buffer.byteLength(password) > 1024 || /[\0\r\n]/.test(password)) return false;
+  const [saltHex, hashHex] = String(stored || '').split(':');
+  if (!/^[a-f0-9]{32}$/.test(saltHex || '') || !/^[a-f0-9]{128}$/.test(hashHex || '')) return false;
+  const actual = Buffer.from(await scrypt(password, Buffer.from(saltHex, 'hex'), 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }));
+  const expected = Buffer.from(hashHex, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/** Identity and per-user prepaid-balance repository. Pass a node-postgres Pool. */
+export function createNimbusIdentity(pool) {
+  if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new TypeError('A node-postgres Pool is required.');
+
+  async function balanceFor(userId, client = pool) {
+    const result = await client.query('SELECT balance_kopecks FROM nimbus_wallets WHERE user_id = $1', [userId]);
+    return Number(result.rows[0]?.balance_kopecks || 0);
+  }
+  async function userForRow(row, client = pool) { return cleanUser(row, await balanceFor(row.id, client)); }
+  async function makeSession(userId) {
+    const accessToken = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
+    await pool.query('INSERT INTO nimbus_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [digest(accessToken), userId, expiresAt]);
+    return { accessToken, expiresAt: expiresAt.toISOString() };
+  }
+
+  async function settleReservation({ reservationId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, cacheCreation5mTokens, cacheCreation1hTokens, rate, mode = 'usage' }) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query('SELECT * FROM nimbus_model_reservations WHERE id = $1 FOR UPDATE', [reservationId]);
+      if (!result.rowCount) throw new Error('Model request reservation not found.');
+      const reservation = result.rows[0];
+      const currentBalance = await balanceFor(reservation.user_id, client);
+      if (reservation.status !== 'reserved') { await client.query('COMMIT'); return { chargedKopecks: Number(reservation.charged_kopecks || 0), balanceKopecks: currentBalance }; }
+      const reserved = Number(reservation.reserved_kopecks);
+      let desiredCharge = reserved;
+      let actualInput = null;
+      let actualOutput = null;
+      let actualCacheCreation = null;
+      let actualCacheRead = null;
+      let actualCacheCreation5m = null;
+      let actualCacheCreation1h = null;
+      let nextStatus = 'unknown';
+      if (mode === 'release') { desiredCharge = 0; nextStatus = 'released'; }
+      else if (mode === 'usage' && Number.isSafeInteger(inputTokens) && Number.isSafeInteger(outputTokens)) {
+        actualInput = tokenCount(inputTokens); actualOutput = tokenCount(outputTokens);
+        actualCacheCreation5m = Number.isSafeInteger(cacheCreation5mTokens) ? tokenCount(cacheCreation5mTokens) : null;
+        actualCacheCreation1h = Number.isSafeInteger(cacheCreation1hTokens) ? tokenCount(cacheCreation1hTokens) : null;
+        actualCacheCreation = Number.isSafeInteger(cacheCreationTokens)
+          ? tokenCount(cacheCreationTokens)
+          : actualCacheCreation5m !== null || actualCacheCreation1h !== null
+            ? tokenCount((actualCacheCreation5m || 0) + (actualCacheCreation1h || 0))
+            : 0;
+        actualCacheRead = Number.isSafeInteger(cacheReadTokens) ? tokenCount(cacheReadTokens) : 0;
+        desiredCharge = costForTokens(actualInput, actualOutput, rate, actualCacheCreation, actualCacheRead, actualCacheCreation5m, actualCacheCreation1h);
+        nextStatus = 'settled';
+      }
+      const usesApinetBalance = reservation.billing_source === 'apinet';
+      // APINET charges the provider account itself. Keep a reservation for concurrent requests,
+      // but do not also debit the owner's separate Nimbus wallet.
+      const charge = usesApinetBalance ? desiredCharge : Math.min(desiredCharge, reserved + currentBalance);
+      const balanceNext = usesApinetBalance ? currentBalance : currentBalance + reserved - charge;
+      const refund = reserved - charge;
+      const extra = charge - reserved;
+      if (!usesApinetBalance) {
+        await client.query('UPDATE nimbus_wallets SET balance_kopecks = $2, updated_at = now() WHERE user_id = $1', [reservation.user_id, balanceNext]);
+        if (refund > 0) await client.query(
+          `INSERT INTO nimbus_wallet_ledger (user_id, amount_kopecks, entry_type, model, reservation_id)
+           VALUES ($1, $2, 'model_refund', $3, $4)`, [reservation.user_id, refund, reservation.model, reservationId]
+        );
+        if (extra > 0) await client.query(
+          `INSERT INTO nimbus_wallet_ledger (user_id, amount_kopecks, entry_type, model, reservation_id)
+           VALUES ($1, $2, 'model_adjustment', $3, $4)`, [reservation.user_id, -extra, reservation.model, reservationId]
+        );
+      }
+      await client.query(
+        `UPDATE nimbus_model_reservations SET status = $2, actual_input_tokens = $3, actual_output_tokens = $4,
+         actual_cache_creation_input_tokens = $5, actual_cache_read_input_tokens = $6,
+         actual_cache_creation_5m_input_tokens = $7, actual_cache_creation_1h_input_tokens = $8,
+         charged_kopecks = $9, settled_at = now() WHERE id = $1`,
+        [reservationId, nextStatus, actualInput, actualOutput, actualCacheCreation, actualCacheRead, actualCacheCreation5m, actualCacheCreation1h, charge]
+      );
+      await client.query('COMMIT');
+      return { chargedKopecks: charge, balanceKopecks: balanceNext };
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch { /* Preserve the original database error. */ }
+      throw error;
+    } finally { client.release(); }
+  }
+
+  return Object.freeze({
+    async bootstrapOwner({ email, password }) {
+      const existingOwner = await pool.query("SELECT id FROM nimbus_users WHERE role = 'owner' LIMIT 1");
+      if (existingOwner.rowCount) return { created: false };
+      const normalized = normalizeEmail(email);
+      const hash = await passwordHash(password);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const found = await client.query("SELECT id FROM nimbus_users WHERE role = 'owner' LIMIT 1 FOR UPDATE");
+        if (found.rowCount) { await client.query('COMMIT'); return { created: false }; }
+        const inserted = await client.query(
+          `INSERT INTO nimbus_users (email, password_hash, role) VALUES ($1, $2, 'owner')
+           ON CONFLICT (email) DO NOTHING RETURNING id`, [normalized, hash]
+        );
+        if (!inserted.rowCount) throw new Error('Owner bootstrap email already belongs to a member.');
+        await client.query('INSERT INTO nimbus_wallets (user_id) VALUES ($1)', [inserted.rows[0].id]);
+        await client.query('COMMIT');
+        return { created: true };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async login(email, password) {
+      const normalized = normalizeEmail(email);
+      const result = await pool.query('SELECT * FROM nimbus_users WHERE email = $1 AND disabled_at IS NULL', [normalized]);
+      const row = result.rows[0];
+      const dummyHash = `${'0'.repeat(32)}:${'0'.repeat(128)}`;
+      const valid = await verifyPassword(password, row?.password_hash || dummyHash);
+      if (!row || !valid) throw Object.assign(new Error('Неверный email или пароль.'), { status: 401 });
+      return { user: await userForRow(row), ...(await makeSession(row.id)) };
+    },
+
+    async register({ email, password }) {
+      const normalized = normalizeEmail(email);
+      const hash = await passwordHash(password);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const inserted = await client.query(
+          `INSERT INTO nimbus_users (email, password_hash, role) VALUES ($1, $2, 'member') ON CONFLICT (email) DO NOTHING RETURNING *`,
+          [normalized, hash]
+        );
+        if (!inserted.rowCount) { await client.query('ROLLBACK'); throw Object.assign(new Error('Аккаунт с таким email уже существует.'), { status: 409 }); }
+        const user = inserted.rows[0];
+        const initialBalance = 0; // Новые пользователи начинают с нулевым балансом
+        await client.query('INSERT INTO nimbus_wallets (user_id, balance_kopecks) VALUES ($1, $2)', [user.id, initialBalance]);
+        await client.query('COMMIT');
+        return { user: cleanUser(user, initialBalance), ...(await makeSession(user.id)) };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async authenticate(accessToken) {
+      if (typeof accessToken !== 'string' || accessToken.length < 30 || accessToken.length > 200) return null;
+      const result = await pool.query(
+        `SELECT u.* FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, [digest(accessToken)]
+      );
+      return result.rows[0] ? userForRow(result.rows[0]) : null;
+    },
+
+    async revoke(accessToken) {
+      if (typeof accessToken === 'string' && accessToken.length < 201) await pool.query('DELETE FROM nimbus_sessions WHERE token_hash = $1', [digest(accessToken)]);
+    },
+
+    async createInvite({ createdBy, initialBalanceKopecks = 0 }) {
+      const amount = creditAmount(initialBalanceKopecks);
+      const code = randomBytes(24).toString('base64url');
+      const expiresAt = new Date(Date.now() + 7 * 86400_000);
+      await pool.query(
+        `INSERT INTO nimbus_invites (token_hash, initial_balance_kopecks, created_by, expires_at) VALUES ($1, $2, $3, $4)`,
+        [digest(code), amount, createdBy, expiresAt]
+      );
+      return { code, initialBalanceKopecks: amount, expiresAt: expiresAt.toISOString() };
+    },
+
+    async listInvites() {
+      const result = await pool.query(
+        `SELECT id, initial_balance_kopecks, created_at, expires_at, claimed_at FROM nimbus_invites ORDER BY created_at DESC LIMIT 100`
+      );
+      return result.rows.map(row => ({ id: row.id, initialBalanceKopecks: Number(row.initial_balance_kopecks), createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(), claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null }));
+    },
+
+    async listUsers() {
+      const result = await pool.query(
+        `SELECT u.id, u.email, u.role, u.created_at, COALESCE(w.balance_kopecks, 0) AS balance_kopecks
+         FROM nimbus_users u LEFT JOIN nimbus_wallets w ON w.user_id = u.id ORDER BY u.created_at DESC LIMIT 500`
+      );
+      return result.rows.map(row => cleanUser(row, row.balance_kopecks));
+    },
+
+    async addBalance({ userId, actorUserId, amountKopecks }) {
+      const amount = creditAmount(amountKopecks);
+      if (amount < 1) throw new Error('Сумма пополнения должна быть больше 0 ₽.');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const user = await client.query('SELECT * FROM nimbus_users WHERE id = $1 AND disabled_at IS NULL FOR UPDATE', [userId]);
+        if (!user.rowCount) { await client.query('ROLLBACK'); return null; }
+        const updated = await client.query(
+          `UPDATE nimbus_wallets SET balance_kopecks = balance_kopecks + $2, updated_at = now()
+           WHERE user_id = $1 RETURNING balance_kopecks`, [userId, amount]
+        );
+        await client.query(
+          `INSERT INTO nimbus_wallet_ledger (user_id, actor_user_id, amount_kopecks, entry_type)
+           VALUES ($1, $2, $3, 'admin_credit')`, [userId, actorUserId, amount]
+        );
+        await client.query('COMMIT');
+        return cleanUser(user.rows[0], updated.rows[0].balance_kopecks);
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async createPayment({ userId, paymentId, orderId, amountKopecks, qrUrl, qrData }) {
+      await pool.query(
+        `INSERT INTO nimbus_payments (user_id, payment_id, order_id, amount_kopecks, qr_url, qr_data, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
+        [userId, paymentId, orderId, amountKopecks, qrUrl, qrData]
+      );
+      return { paymentId, orderId, status: 'pending', amountKopecks };
+    },
+
+    async getPayment(paymentId) {
+      const result = await pool.query(
+        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, created_at, completed_at
+         FROM nimbus_payments WHERE payment_id = $1`,
+        [paymentId]
+      );
+      if (!result.rowCount) return null;
+      const row = result.rows[0];
+      return {
+        id: row.id,
+        userId: row.user_id,
+        paymentId: row.payment_id,
+        orderId: row.order_id,
+        amountKopecks: Number(row.amount_kopecks),
+        status: row.status,
+        qrUrl: row.qr_url,
+        qrData: row.qr_data,
+        createdAt: new Date(row.created_at).toISOString(),
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+      };
+    },
+
+    async getPaymentByOrderId(orderId) {
+      const result = await pool.query(
+        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, created_at, completed_at
+         FROM nimbus_payments WHERE order_id = $1`,
+        [orderId]
+      );
+      if (!result.rowCount) return null;
+      const row = result.rows[0];
+      return {
+        id: row.id,
+        userId: row.user_id,
+        paymentId: row.payment_id,
+        orderId: row.order_id,
+        amountKopecks: Number(row.amount_kopecks),
+        status: row.status,
+        qrUrl: row.qr_url,
+        qrData: row.qr_data,
+        createdAt: new Date(row.created_at).toISOString(),
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+      };
+    },
+
+    async completePayment({ orderId, userId, amountKopecks }) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const payment = await client.query(
+          `UPDATE nimbus_payments SET status = 'completed', completed_at = now()
+           WHERE order_id = $1 AND status = 'pending' RETURNING id`,
+          [orderId]
+        );
+        if (!payment.rowCount) {
+          await client.query('ROLLBACK');
+          return { alreadyProcessed: true };
+        }
+        await client.query(
+          `UPDATE nimbus_wallets SET balance_kopecks = balance_kopecks + $2, updated_at = now()
+           WHERE user_id = $1`, [userId, amountKopecks]
+        );
+        await client.query(
+          `INSERT INTO nimbus_wallet_ledger (user_id, entry_type, amount_kopecks, metadata)
+           VALUES ($1, 'payment_topup', $2, $3)`,
+          [userId, amountKopecks, JSON.stringify({ orderId })]
+        );
+        await client.query('COMMIT');
+        return { success: true };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async listPayments(userId) {
+      const result = await pool.query(
+        `SELECT id, payment_id, order_id, amount_kopecks, status, qr_url, created_at, completed_at
+         FROM nimbus_payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`,
+        [userId]
+      );
+      return result.rows.map(row => ({
+        id: row.id,
+        paymentId: row.payment_id,
+        orderId: row.order_id,
+        amountKopecks: Number(row.amount_kopecks),
+        status: row.status,
+        qrUrl: row.qr_url,
+        createdAt: new Date(row.created_at).toISOString(),
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+      }));
+    },
+
+    async getRole(userId) {
+      const result = await pool.query('SELECT role FROM nimbus_users WHERE id = $1 AND disabled_at IS NULL', [userId]);
+      return result.rows[0]?.role || null;
+    },
+
+    async getApinetReservedKopecks(userId) {
+      const result = await pool.query(
+        `SELECT COALESCE(SUM(reserved_kopecks), 0) AS amount FROM nimbus_model_reservations
+         WHERE user_id = $1 AND billing_source = 'apinet' AND status IN ('reserved','unknown')`, [userId]
+      );
+      return Number(result.rows[0]?.amount || 0);
+    },
+
+    async reserveModelRequest({ reservationId = randomUUID(), userId, model, inputReservedTokens, outputReservedTokens, rate, billingSource = 'nimbus', availableBalanceKopecks }) {
+      const inputTokens = tokenCount(inputReservedTokens);
+      const outputTokens = tokenCount(outputReservedTokens);
+      const reserveInputRate = Math.max(
+        Number(rate?.inputKopecksPerMillion) || 0,
+        Number(rate?.cacheWrite5mKopecksPerMillion || rate?.cacheWriteKopecksPerMillion) || 0,
+        Number(rate?.cacheWrite1hKopecksPerMillion || rate?.cacheWriteKopecksPerMillion) || 0,
+        Number(rate?.cacheReadKopecksPerMillion) || 0
+      );
+      const amount = costForTokens(inputTokens, outputTokens, { ...rate, inputKopecksPerMillion: reserveInputRate });
+      if (!['nimbus', 'apinet'].includes(billingSource)) throw new Error('Некорректный источник баланса.');
+      if (billingSource === 'apinet' && availableBalanceKopecks !== undefined && (!Number.isSafeInteger(availableBalanceKopecks) || availableBalanceKopecks < 0)) throw new Error('Некорректный остаток APINET.');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const wallet = await client.query('SELECT balance_kopecks FROM nimbus_wallets WHERE user_id = $1 FOR UPDATE', [userId]);
+        let balance = Number(wallet.rows[0]?.balance_kopecks || 0);
+        if (billingSource === 'apinet' && Number.isSafeInteger(availableBalanceKopecks) && wallet.rowCount) {
+          const pending = await client.query(
+            `SELECT COALESCE(SUM(reserved_kopecks), 0) AS amount
+             FROM nimbus_model_reservations WHERE user_id = $1 AND billing_source = 'apinet' AND status IN ('reserved','unknown')`, [userId]
+          );
+          balance = Math.max(0, availableBalanceKopecks - Number(pending.rows[0]?.amount || 0));
+        }
+        const balanceIsKnown = billingSource === 'nimbus' || Number.isSafeInteger(availableBalanceKopecks);
+        if (!wallet.rowCount || (balanceIsKnown && balance < amount)) {
+          await client.query('ROLLBACK');
+          return { allowed: false, requiredKopecks: amount, balanceKopecks: balance };
+        }
+        await client.query(
+          `INSERT INTO nimbus_model_reservations (id, user_id, model, reserved_kopecks, input_reserved_tokens, output_reserved_tokens, status, billing_source)
+           VALUES ($1, $2, $3, $4, $5, $6, 'reserved', $7)`, [reservationId, userId, model, amount, inputTokens, outputTokens, billingSource]
+        );
+        if (billingSource === 'nimbus') {
+          await client.query('UPDATE nimbus_wallets SET balance_kopecks = balance_kopecks - $2, updated_at = now() WHERE user_id = $1', [userId, amount]);
+          await client.query(
+            `INSERT INTO nimbus_wallet_ledger (user_id, amount_kopecks, entry_type, model, reservation_id)
+             VALUES ($1, $2, 'model_reserve', $3, $4)`, [userId, -amount, model, reservationId]
+          );
+        }
+        await client.query('COMMIT');
+        return { allowed: true, reservationId, reservedKopecks: amount, balanceKopecks: balanceIsKnown ? balance - amount : null };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async reserveFixedModelRequest({ reservationId = randomUUID(), userId, model, amountKopecks, billingSource = 'nimbus', availableBalanceKopecks }) {
+      const amount = Number(amountKopecks);
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_CREDIT_KOPECKS) throw new Error('Некорректная фиксированная стоимость запроса.');
+      if (!['nimbus', 'apinet'].includes(billingSource)) throw new Error('Некорректный источник баланса.');
+      if (billingSource === 'apinet' && availableBalanceKopecks !== undefined && (!Number.isSafeInteger(availableBalanceKopecks) || availableBalanceKopecks < 0)) throw new Error('Некорректный остаток APINET.');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const wallet = await client.query('SELECT balance_kopecks FROM nimbus_wallets WHERE user_id = $1 FOR UPDATE', [userId]);
+        let balance = Number(wallet.rows[0]?.balance_kopecks || 0);
+        if (billingSource === 'apinet' && Number.isSafeInteger(availableBalanceKopecks) && wallet.rowCount) {
+          const pending = await client.query(
+            `SELECT COALESCE(SUM(reserved_kopecks), 0) AS amount
+             FROM nimbus_model_reservations WHERE user_id = $1 AND billing_source = 'apinet' AND status IN ('reserved','unknown')`, [userId]
+          );
+          balance = Math.max(0, availableBalanceKopecks - Number(pending.rows[0]?.amount || 0));
+        }
+        const balanceIsKnown = billingSource === 'nimbus' || Number.isSafeInteger(availableBalanceKopecks);
+        if (!wallet.rowCount || (balanceIsKnown && balance < amount)) {
+          await client.query('ROLLBACK');
+          return { allowed: false, requiredKopecks: amount, balanceKopecks: balance };
+        }
+        await client.query(
+          `INSERT INTO nimbus_model_reservations (id, user_id, model, reserved_kopecks, input_reserved_tokens, output_reserved_tokens, status, billing_source)
+           VALUES ($1, $2, $3, $4, 0, 0, 'reserved', $5)`, [reservationId, userId, model, amount, billingSource]
+        );
+        if (billingSource === 'nimbus') {
+          await client.query('UPDATE nimbus_wallets SET balance_kopecks = balance_kopecks - $2, updated_at = now() WHERE user_id = $1', [userId, amount]);
+          await client.query(
+            `INSERT INTO nimbus_wallet_ledger (user_id, amount_kopecks, entry_type, model, reservation_id)
+             VALUES ($1, $2, 'model_reserve', $3, $4)`, [userId, -amount, model, reservationId]
+          );
+        }
+        await client.query('COMMIT');
+        return { allowed: true, reservationId, reservedKopecks: amount, balanceKopecks: balanceIsKnown ? balance - amount : null };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async settleFixedModelRequest(reservationId) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await client.query('SELECT * FROM nimbus_model_reservations WHERE id = $1 FOR UPDATE', [reservationId]);
+        if (!result.rowCount) throw new Error('Model request reservation not found.');
+        const reservation = result.rows[0];
+        if (reservation.status === 'reserved') await client.query(
+          `UPDATE nimbus_model_reservations SET status = 'settled', charged_kopecks = reserved_kopecks,
+           actual_input_tokens = 0, actual_output_tokens = 0, settled_at = now() WHERE id = $1`, [reservationId]
+        );
+        const balance = await balanceFor(reservation.user_id, client);
+        await client.query('COMMIT');
+        return { chargedKopecks: Number(reservation.reserved_kopecks), balanceKopecks: balance };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally { client.release(); }
+    },
+
+    async settleModelRequest({ reservationId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, cacheCreation5mTokens, cacheCreation1hTokens, rate }) {
+      return settleReservation({ reservationId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, cacheCreation5mTokens, cacheCreation1hTokens, rate, mode: 'usage' });
+    },
+
+    async releaseModelRequest(reservationId) {
+      return settleReservation({ reservationId, mode: 'release' });
+    },
+
+    async retainReservation(reservationId) {
+      return settleReservation({ reservationId, mode: 'unknown' });
+    }
+  });
+}

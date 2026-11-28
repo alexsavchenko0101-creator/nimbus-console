@@ -1,0 +1,672 @@
+/* ========================================
+   NIMBUS CONSOLE - ACCESSIBILITY ENHANCEMENTS
+   WCAG 2.1 AA compliance improvements
+   ======================================== */
+
+/* ========================================
+   SKIP LINKS
+   ======================================== */
+
+.skip-link {
+  position: absolute;
+  top: -40px;
+  left: 0;
+  padding: 8px 16px;
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 var(--radius-md) 0;
+  z-index: 10000;
+  transition: top var(--transition-fast);
+}
+
+.skip-link:focus {
+  top: 0;
+}
+
+/* ========================================
+   FOCUS INDICATORS
+   ======================================== */
+
+/* Enhanced focus visible styles for keyboard navigation */
+*:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.1);
+}
+
+/* Focus within for containers */
+.modal:focus-within,
+.dropdown-menu:focus-within,
+.composer-tools-menu:focus-within {
+  box-shadow: var(--shadow-2xl), 0 0 0 1px var(--color-border-active);
+}
+
+/* ========================================
+   SCREEN READER ONLY
+   ======================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+.sr-only-focusable:focus,
+.sr-only-focusable:active {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+/* ========================================
+   REDUCED MOTION
+   ======================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .spinner {
+    animation: none;
+    border-top-color: var(--color-text-primary);
+  }
+
+  .skeleton {
+    animation: none;
+    background: rgba(255, 255, 255, 0.05);
+  }
+}
+
+/* ========================================
+   HIGH CONTRAST MODE
+   ======================================== */
+
+@media (prefers-contrast: high) {
+  :root {
+    --color-border-subtle: rgba(255, 255, 255, 0.2);
+    --color-border-default: rgba(255, 255, 255, 0.3);
+    --color-border-strong: rgba(255, 255, 255, 0.5);
+  }
+
+  .btn,
+  .input,
+  .select,
+  .textarea {
+    border-width: 2px;
+  }
+
+  .btn-primary {
+    background: #ffffff;
+    color: #000000;
+  }
+
+  *:focus-visible {
+    outline-width: 3px;
+  }
+}
+
+/* ========================================
+   KEYBOARD NAVIGATION INDICATORS
+   ======================================== */
+
+/* Show navigation hints when using keyboard */
+body.using-keyboard .rail-nav-button:focus,
+body.using-keyboard .project-nav:focus,
+body.using-keyboard .chat-nav-button:focus {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+/* ========================================
+   ARIA LIVE REGIONS
+   ======================================== */
+
+.aria-live-region {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+/* ========================================
+   LOADING STATES WITH ARIA
+   ======================================== */
+
+.loading[aria-busy="true"] {
+  position: relative;
+  pointer-events: none;
+  opacity: 0.6;
+}
+
+.loading[aria-busy="true"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.1);
+  backdrop-filter: blur(2px);
+  display: grid;
+  place-items: center;
+}
+
+/* ========================================
+   TOUCH TARGET SIZES
+   ======================================== */
+
+/* Ensure minimum 44x44px touch targets for mobile */
+@media (max-width: 768px) {
+  button,
+  a,
+  input[type="checkbox"],
+  input[type="radio"],
+  .rail-nav-button,
+  .project-nav,
+  .chat-nav-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* ========================================
+   COLOR CONTRAST HELPERS
+   ======================================== */
+
+.text-contrast-high {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.bg-contrast-high {
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-strong);
+}
+
+/* ========================================
+   ERROR ANNOUNCEMENTS
+   ======================================== */
+
+[role="alert"],
+.error-message,
+.validation-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
+  border-radius: var(--radius-md);
+  color: var(--color-error);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[role="alert"]::before,
+.error-message::before {
+  content: '⚠️';
+  flex-shrink: 0;
+}
+
+/* ========================================
+   SUCCESS ANNOUNCEMENTS
+   ======================================== */
+
+[role="status"].success,
+.success-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--color-success-bg);
+  border: 1px solid var(--color-success-border);
+  border-radius: var(--radius-md);
+  color: var(--color-success);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[role="status"].success::before,
+.success-message::before {
+  content: '✓';
+  flex-shrink: 0;
+}
+
+/* ========================================
+   KEYBOARD NAVIGATION FOCUS TRAP
+   ======================================== */
+
+.focus-trap {
+  position: relative;
+}
+
+.focus-trap-active {
+  isolation: isolate;
+}
+
+/* ========================================
+   DISABLED STATE CLARITY
+   ======================================== */
+
+[disabled],
+[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+[disabled]::after,
+[aria-disabled="true"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  cursor: not-allowed;
+}
+
+/* ========================================
+   LANDMARK REGIONS
+   ======================================== */
+
+[role="navigation"],
+[role="main"],
+[role="complementary"],
+[role="contentinfo"] {
+  position: relative;
+}
+
+/* ========================================
+   INTERACTIVE ELEMENT STATES
+   ======================================== */
+
+/* Clear visual feedback for interactive elements */
+button:not(:disabled):active,
+a:active,
+.interactive:active {
+  transform: scale(0.98);
+}
+
+/* Hover states should be clear */
+button:not(:disabled):hover,
+a:hover,
+.interactive:hover {
+  opacity: 1;
+}
+
+/* ========================================
+   FORM FIELD ASSOCIATIONS
+   ======================================== */
+
+/* Ensure labels are visually connected to inputs */
+label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+label.required::after {
+  content: ' *';
+  color: var(--color-error);
+}
+
+/* ========================================
+   TABLE ACCESSIBILITY
+   ======================================== */
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  padding: 12px;
+  border-bottom: 2px solid var(--color-border-default);
+}
+
+td {
+  padding: 12px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+}
+
+tr:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+/* ========================================
+   DIALOG ACCESSIBILITY
+   ======================================== */
+
+[role="dialog"],
+[role="alertdialog"] {
+  position: fixed;
+  z-index: var(--z-modal);
+}
+
+[role="dialog"] [data-autofocus],
+[role="alertdialog"] [data-autofocus] {
+  /* First focusable element will receive focus */
+}
+
+/* ========================================
+   PROGRESS INDICATORS
+   ======================================== */
+
+[role="progressbar"] {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  position: relative;
+}
+
+[role="progressbar"]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: var(--progress-value, 0%);
+  background: var(--color-accent);
+  transition: width var(--transition-base);
+}
+
+[role="progressbar"][aria-valuenow="100"]::after {
+  background: var(--color-success);
+}
+
+/* ========================================
+   TOOLTIP ACCESSIBILITY
+   ======================================== */
+
+[role="tooltip"] {
+  position: absolute;
+  z-index: var(--z-tooltip);
+  padding: 6px 10px;
+  background: var(--color-bg-overlay);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-lg);
+  max-width: 300px;
+  word-wrap: break-word;
+}
+
+/* ========================================
+   MENU ACCESSIBILITY
+   ======================================== */
+
+[role="menu"],
+[role="menubar"] {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+}
+
+[role="menuitem"],
+[role="menuitemcheckbox"],
+[role="menuitemradio"] {
+  padding: 10px 14px;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  transition: background var(--transition-fast);
+}
+
+[role="menuitem"]:hover,
+[role="menuitemcheckbox"]:hover,
+[role="menuitemradio"]:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+[role="menuitem"]:focus,
+[role="menuitemcheckbox"]:focus,
+[role="menuitemradio"]:focus {
+  background: rgba(255, 255, 255, 0.08);
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+[role="menuitemcheckbox"][aria-checked="true"]::before,
+[role="menuitemradio"][aria-checked="true"]::before {
+  content: '✓ ';
+  margin-right: 8px;
+}
+
+/* ========================================
+   COMBOBOX ACCESSIBILITY
+   ======================================== */
+
+[role="combobox"] {
+  position: relative;
+}
+
+[role="listbox"] {
+  position: absolute;
+  z-index: var(--z-dropdown);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+[role="option"] {
+  padding: 10px 14px;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+[role="option"]:hover,
+[role="option"][aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[role="option"]:focus {
+  background: rgba(255, 255, 255, 0.05);
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* ========================================
+   TAB PANEL ACCESSIBILITY
+   ======================================== */
+
+[role="tablist"] {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+[role="tab"] {
+  padding: 10px 16px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+[role="tab"]:hover {
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text-primary);
+}
+
+[role="tab"][aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--color-border-default);
+  border-bottom-color: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+[role="tabpanel"] {
+  padding: 20px;
+}
+
+[role="tabpanel"][hidden] {
+  display: none;
+}
+
+/* ========================================
+   ACCORDION ACCESSIBILITY
+   ======================================== */
+
+.accordion-item {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  margin-bottom: 8px;
+}
+
+.accordion-header {
+  width: 100%;
+  padding: 14px 16px;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  transition: background var(--transition-fast);
+}
+
+.accordion-header:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.accordion-header:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.accordion-header[aria-expanded="true"] {
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.accordion-content {
+  padding: 16px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.accordion-content[hidden] {
+  display: none;
+}
+
+/* ========================================
+   BREADCRUMB ACCESSIBILITY
+   ======================================== */
+
+[role="navigation"][aria-label*="Breadcrumb"] ol {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] li::after {
+  content: '/';
+  color: var(--color-text-quaternary);
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] li:last-child::after {
+  content: '';
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] a {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  transition: color var(--transition-fast);
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] a:hover {
+  color: var(--color-text-primary);
+}
+
+[role="navigation"][aria-label*="Breadcrumb"] [aria-current="page"] {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+/* ========================================
+   PRINT STYLES
+   ======================================== */
+
+@media print {
+  .app-rail,
+  .sidebar,
+  .window-controls,
+  .composer-area,
+  button,
+  .modal-backdrop {
+    display: none !important;
+  }
+
+  body {
+    background: white;
+    color: black;
+  }
+
+  .chat-message {
+    page-break-inside: avoid;
+  }
+
+  a {
+    text-decoration: underline;
+  }
+
+  a[href]::after {
+    content: ' (' attr(href) ')';
+    font-size: 0.8em;
+  }
+}
