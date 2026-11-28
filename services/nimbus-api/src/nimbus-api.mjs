@@ -95,29 +95,53 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.get('/v1/app/version', (_req, res) => {
-    const baseUrl = process.env.NIMBUS_PUBLIC_HOST ? `https://${process.env.NIMBUS_PUBLIC_HOST}` : 'https://195.208.119.207';
     res.json({
       version: '0.8.0',
       releaseDate: '2026-11-28',
       changelog: [
+        'Автоматическая проверка обновлений при запуске',
+        'Интеграция с GitHub Releases',
+        'Динамичная обводка загрузки в кнопке обновлений',
         'Облачное хранение чатов с синхронизацией между устройствами',
-        'Исправлена навигация в боковой панели',
-        'Добавлены фоновые задачи на VPS с лимитами расходов и времени',
-        'Результаты сохраняются отдельно, не перезаписывая исходники проекта',
-        'Добавлено создание папки проекта и открытие существующих папок'
+        'Фоновые задачи на VPS с лимитами расходов и времени'
       ],
       downloads: {
         mac: {
-          arm64: `${baseUrl}/releases/Nimbus-Console-0.8.0-arm64.dmg`,
-          x64: `${baseUrl}/releases/Nimbus-Console-0.8.0-x64.dmg`
+          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.dmg',
+          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-x64.dmg'
         },
         linux: {
-          x64: `${baseUrl}/releases/Nimbus-Console-0.8.0-x64.AppImage`,
-          arm64: `${baseUrl}/releases/Nimbus-Console-0.8.0-arm64.AppImage`
+          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-x64.AppImage',
+          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.AppImage'
         }
       },
       // Legacy support for old clients
-      downloadUrl: `${baseUrl}/releases/Nimbus-Console-0.8.0-arm64.dmg`
+      downloadUrl: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.dmg'
+    });
+  });
+  // Alias for gateway path
+  app.get('/api/gateway/app-version', (_req, res) => {
+    res.json({
+      version: '0.8.0',
+      releaseDate: '2026-11-28',
+      changelog: [
+        'Автоматическая проверка обновлений при запуске',
+        'Интеграция с GitHub Releases',
+        'Динамичная обводка загрузки в кнопке обновлений',
+        'Облачное хранение чатов с синхронизацией между устройствами',
+        'Фоновые задачи на VPS с лимитами расходов и времени'
+      ],
+      downloads: {
+        mac: {
+          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.dmg',
+          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-x64.dmg'
+        },
+        linux: {
+          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-x64.AppImage',
+          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.AppImage'
+        }
+      },
+      downloadUrl: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.0/Nimbus-Console-0.8.0-arm64.dmg'
     });
   });
   app.get('/downloads/Nimbus-Console-latest.zip', async (_req, res) => {
