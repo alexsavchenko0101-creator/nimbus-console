@@ -696,7 +696,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
 
   app.post('/v1/background-jobs/cleanup', auth, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
-    if (!req.user.isOwner) return fail(res, 403, 'Только владелец может очищать старые задачи.');
+    if (req.user.role !== 'owner') return fail(res, 403, 'Только владелец может очищать старые задачи.');
     try {
       const deleted = await backgroundJobs.cleanupOldJobs();
       res.json({ deleted, message: `Удалено ${deleted} устаревших задач.` });

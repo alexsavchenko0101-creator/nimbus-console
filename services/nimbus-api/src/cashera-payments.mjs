@@ -116,11 +116,16 @@ export function createCasheraPayments({ merchantId, apiKey, secretKey, webhookUr
    * Verify webhook signature from Cashera
    */
   function verifyWebhook(body, receivedSignature) {
+    if (typeof receivedSignature !== 'string' || receivedSignature.length !== 64) return false;
     const expectedSignature = createSignature(body);
-    return crypto.timingSafeEqual(
-      Buffer.from(expectedSignature),
-      Buffer.from(receivedSignature)
-    );
+    try {
+      return crypto.timingSafeEqual(
+        Buffer.from(expectedSignature, 'hex'),
+        Buffer.from(receivedSignature, 'hex')
+      );
+    } catch {
+      return false;
+    }
   }
 
   return {
