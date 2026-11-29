@@ -23,7 +23,8 @@ test('image model catalog and APINET image generations return raster payloads wi
 
   const charges = [];
   const identity = {
-    authenticate: async token => token === 'test-session-token' ? { id: 'test-user', email: 'test@example.com', role: 'user' } : null,
+    authenticate: async token => token === 'test-session-token' ? { id: 'test-user', email: 'test@example.com', role: 'owner' } : null,
+    getRole: async userId => userId === 'test-user' ? 'owner' : 'user',
     reserveFixedModelRequest: async request => { charges.push(request); return { allowed: true, balanceKopecks: 10000 }; },
     settleFixedModelRequest: async () => ({ chargedKopecks: 49 }),
     releaseModelRequest: async () => ({}),

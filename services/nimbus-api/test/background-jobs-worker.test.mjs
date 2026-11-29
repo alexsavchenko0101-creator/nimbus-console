@@ -35,10 +35,14 @@ test('VPS worker runs an isolated snapshot, records usage, and returns a reviewa
     async query(sql, params = []) {
       if (sql.includes('count(*) FILTER')) return { rows: [{ active: [...rows.values()].filter(row => ['pending', 'running'].includes(row.status)).length, recent: rows.size }] };
       if (sql.includes('INSERT INTO nimbus_background_jobs')) {
-        const row = { id: randomUUID(), user_id: params[0], project_id: params[1], project_name: params[2], model: params[3], prompt: params[4], original_files: JSON.parse(params[5]), workspace_files: JSON.parse(params[5]), max_steps: params[6], max_runtime_seconds: params[7], max_spend_kopecks: params[8], status: 'pending', progress: 'В очереди на VPS', steps_completed: 0, spent_kopecks: 0, created_at: new Date(), started_at: null, finished_at: null, summary: '' };
+        const row = { id: randomUUID(), user_id: params[0], project_id: params[1], project_name: params[2], model: params[3], prompt: params[4], original_files: JSON.parse(params[5]), workspace_files: JSON.parse(params[5]), max_steps: params[6], max_runtime_seconds: params[7], max_spend_kopecks: params[8], status: 'pending', progress: 'В очереди на VPS', steps_completed: 0, spent_kopecks: 0, created_at: new Date(), started_at: null, finished_at: null, summary: '', execution_log: [] };
         rows.set(row.id, row);
         return { rows: [row] };
       }
+      if (sql.includes('INSERT INTO nimbus_background_worker_stats')) return { rows: [], rowCount: 1 };
+      if (sql.includes('INSERT INTO nimbus_background_job_events')) return { rows: [], rowCount: 1 };
+      if (sql.includes('UPDATE nimbus_background_jobs') && sql.includes('execution_log')) return { rows: [], rowCount: 1 };
+      if (sql.includes('UPDATE nimbus_background_jobs') && sql.includes('last_heartbeat')) return { rows: [], rowCount: 1 };
       if (sql.startsWith('DELETE FROM nimbus_background_jobs')) return { rows: [], rowCount: 0 };
       if (sql.includes('SELECT cancel_requested')) return { rows: [{ cancel_requested: rows.get(params[0])?.cancel_requested || false }] };
       if (sql.includes('SELECT * FROM nimbus_background_jobs')) { const row = rows.get(params[0]); return { rows: row?.user_id === params[1] ? [row] : [] }; }
