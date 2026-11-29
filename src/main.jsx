@@ -1313,19 +1313,30 @@ function App() {
 
   useEffect(() => {
     if (!updateMenuOpen) return undefined;
-    const onPointerDown = event => {
-      if (!updateMenuRef.current?.contains(event.target)) {
-        setUpdateMenuOpen(false);
-      }
-    };
-    const onKeyDown = event => {
-      if (event.key === 'Escape') setUpdateMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+
+    let cleanupFn = null;
+    const timeoutId = setTimeout(() => {
+      const onPointerDown = event => {
+        if (updateMenuRef.current && !updateMenuRef.current.contains(event.target)) {
+          setUpdateMenuOpen(false);
+        }
+      };
+      const onKeyDown = event => {
+        if (event.key === 'Escape') setUpdateMenuOpen(false);
+      };
+
+      document.addEventListener('pointerdown', onPointerDown);
+      document.addEventListener('keydown', onKeyDown);
+
+      cleanupFn = () => {
+        document.removeEventListener('pointerdown', onPointerDown);
+        document.removeEventListener('keydown', onKeyDown);
+      };
+    }, 50);
+
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      clearTimeout(timeoutId);
+      if (cleanupFn) cleanupFn();
     };
   }, [updateMenuOpen]);
 
