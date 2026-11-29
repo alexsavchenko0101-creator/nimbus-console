@@ -634,6 +634,53 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     } catch { fail(res, 503, 'Не удалось остановить фоновую задачу.'); }
   });
 
+  app.get('/v1/background-jobs/worker/stats', auth, async (_req, res) => {
+    if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
+    try {
+      const stats = await backgroundJobs.getWorkerStats();
+      res.json({ stats });
+    } catch (error) {
+      console.error('Failed to get worker stats:', error);
+      fail(res, 503, 'Не удалось получить статистику воркера.');
+    }
+  });
+
+  app.get('/v1/background-jobs/stats', auth, async (_req, res) => {
+    if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
+    try {
+      const stats = await backgroundJobs.getJobStats();
+      res.json(stats);
+    } catch (error) {
+      console.error('Failed to get job stats:', error);
+      fail(res, 503, 'Не удалось получить статистику задач.');
+    }
+  });
+
+  app.get('/v1/background-jobs/:jobId/events', auth, async (req, res) => {
+    if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
+    if (!/^[a-f0-9-]{36}$/i.test(req.params.jobId)) return fail(res, 400, 'Некорректный идентификатор задачи.');
+    try {
+      const limit = Number(req.query.limit) || 50;
+      const events = await backgroundJobs.getJobEvents({ userId: req.user.id, jobId: req.params.jobId, limit });
+      res.json({ events });
+    } catch (error) {
+      console.error('Failed to get job events:', error);
+      fail(res, 503, 'Не удалось получить события задачи.');
+    }
+  });
+
+  app.post('/v1/background-jobs/cleanup', auth, async (req, res) => {
+    if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
+    if (!req.user.isOwner) return fail(res, 403, 'Только владелец может очищать старые задачи.');
+    try {
+      const deleted = await backgroundJobs.cleanupOldJobs();
+      res.json({ deleted, message: `Удалено ${deleted} устаревших задач.` });
+    } catch (error) {
+      console.error('Failed to cleanup old jobs:', error);
+      fail(res, 503, 'Не удалось очистить старые задачи.');
+    }
+  });
+
   app.post('/v1/images/generations', auth, async (req, res) => {
     const modelId = typeof req.body?.model === 'string' ? req.body.model : '';
     if (!/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(modelId) || modelId.length > 120) {
