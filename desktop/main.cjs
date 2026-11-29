@@ -24,8 +24,7 @@ function normalizeNimbusApiBase(value) {
   let parsed;
   try { parsed = new URL(String(value || '').trim()); } catch { throw new Error('Введите корректный адрес Nimbus API.'); }
   const isLocal = ['localhost', '127.0.0.1'].includes(parsed.hostname);
-  const isIpAddress = /^(\d{1,3}\.){3}\d{1,3}$/.test(parsed.hostname);
-  if ((parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:') && !(isIpAddress && parsed.protocol === 'http:')) || parsed.username || parsed.password || parsed.search || parsed.hash || !['', '/'].includes(parsed.pathname)) {
+  if ((parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) || parsed.username || parsed.password || parsed.search || parsed.hash || !['', '/'].includes(parsed.pathname)) {
     throw new Error('Nimbus API должен иметь адрес вида https://api.example.com.');
   }
   return parsed.origin;

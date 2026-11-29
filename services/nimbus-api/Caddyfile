@@ -1,12 +1,12 @@
 {
 	email {$CADDY_EMAIL}
-	default_sni 195.208.119.207
+	default_sni {$NIMBUS_PUBLIC_HOST}
 	servers {
 		protocols h1 h2
 	}
 }
 
-195.208.119.207 {
+{$NIMBUS_PUBLIC_HOST} {
 	tls {
 		issuer acme {
 			profile shortlived
@@ -24,6 +24,10 @@
 	}
 
 	# API endpoints
+	handle /health {
+		reverse_proxy api:8080
+	}
+
 	handle /v1/* {
 		reverse_proxy api:8080 {
 			flush_interval -1

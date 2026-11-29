@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parsePublicWebhookUrl, sendPublicWebhook } from './public-webhook.mjs';
 
 const MAX_FILE_COUNT = 500;
 const MAX_FILE_BYTES = 180_000;
@@ -196,12 +197,7 @@ export function createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOr
     };
 
     try {
-      const response = await fetch(job.webhook_url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'Nimbus-Background-Worker/1.0' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10_000)
-      });
+      const response = await sendPublicWebhook(job.webhook_url, payload);
 
       await pool.query(`UPDATE nimbus_background_jobs SET webhook_sent = true WHERE id = $1`, [job.id]);
       await logEvent(job.id, 'completed', `Webhook отправлен: ${response.status}`, { webhookStatus: response.status });
@@ -230,9 +226,7 @@ export function createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOr
       throw Object.assign(new Error('Приоритет должен быть от 0 до 10.'), { status: 400 });
     }
 
-    if (webhookUrl && (webhookUrl.length < 10 || webhookUrl.length > 500 || !/^https?:\/\/.+/.test(webhookUrl))) {
-      throw Object.assign(new Error('Некорректный URL webhook (должен начинаться с http:// или https://).'), { status: 400 });
-    }
+    if (webhookUrl) parsePublicWebhookUrl(webhookUrl);
 
     const models = await listModels();
     const model = models.find(item => item.id === input.model && item.enabled);

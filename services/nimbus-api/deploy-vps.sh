@@ -2,6 +2,7 @@
 set -euo pipefail
 
 service_dir="$(cd "$(dirname "$0")" && pwd)"
+project_dir="$(cd "$service_dir/../.." && pwd)"
 target="${1:-}"
 ssh_port="${2:-22}"
 remote_dir="/opt/nimbus-api"
@@ -17,6 +18,10 @@ if [[ "$target" != root@* ]]; then
 fi
 command -v ssh >/dev/null || { echo "Install OpenSSH client first." >&2; exit 1; }
 command -v rsync >/dev/null || { echo "Install rsync first." >&2; exit 1; }
+command -v npm >/dev/null || { echo "Install Node.js and npm first." >&2; exit 1; }
+
+echo "Building the Nimbus frontend for Caddy."
+(cd "$project_dir" && npm run build)
 
 echo "Checking the clean VPS and installing Docker Engine if needed."
 ssh -p "$ssh_port" "$target" 'bash -s' <<'REMOTE'
@@ -66,11 +71,20 @@ rsync -az \
   --exclude='*.log' \
   "$service_dir/" "$target:$remote_dir/"
 
-echo "Open the remote environment file and enter APINET_API_KEY, owner credentials, and reviewed model rates."
-ssh -p "$ssh_port" -t "$target" "cd '$remote_dir' && if [ ! -f .env ]; then cp deploy.env.example .env; fi && chmod 600 .env && vi .env"
+echo "Publishing frontend files to /var/www/nimbus-console/dist."
+ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p /var/www/nimbus-console/dist /var/www/nimbus-console/releases"
+rsync -az \
+  -e "ssh -p $ssh_port -o ConnectTimeout=8" \
+  "$project_dir/dist/" "$target:/var/www/nimbus-console/dist/"
+
+echo "Preparing the remote environment file (existing secrets are preserved)."
+ssh -p "$ssh_port" -t "$target" "cd '$remote_dir' && if [ ! -f .env ]; then cp deploy.env.example .env && chmod 600 .env && vi .env; fi"
 
 echo "Applying the Nimbus API migrations and starting the API."
 ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose config --quiet && docker compose up -d db && for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql; do docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"' < 'migrations/'\$migration || exit 1; done && docker compose up -d --build"
+
+echo "Recreating Caddy so its read-only bind mount picks up the versioned Caddyfile."
+ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose up -d --force-recreate caddy && docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
 
 echo "Waiting for HTTPS health check."
 ssh -p "$ssh_port" "$target" "cd '$remote_dir' && PUBLIC_HOST=\$(awk -F= '\$1==\"NIMBUS_PUBLIC_HOST\" {print \$2; exit}' .env) && for attempt in \$(seq 1 24); do if curl --silent --show-error --fail --resolve \"\$PUBLIC_HOST:443:127.0.0.1\" \"https://\$PUBLIC_HOST/health\" >/dev/null; then echo \"Nimbus API is ready: https://\$PUBLIC_HOST\"; exit 0; fi; sleep 5; done; docker compose ps; docker compose logs --tail 40 api caddy; exit 1"

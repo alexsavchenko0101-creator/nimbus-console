@@ -6,7 +6,7 @@ This service hosts Nimbus accounts, member RUB balances, the owner's APINET-back
 
 For a pilot on a clean Ubuntu or Debian VPS, use the supplied Docker Compose deployment. It includes the API, a private PostgreSQL container, and Caddy for HTTPS. An IPv4 address is enough; no domain name is required if the VPS has a stable public IP and ports 80/443 are reachable. Allow SSH from your address and inbound 80/443 in the VPS firewall.
 
-From the project root, run `services/nimbus-api/deploy-vps.sh root@server [ssh-port]`. The script installs Docker from Docker's official apt repository if needed, copies source files but excludes `.env`, opens the remote environment file for you to edit over SSH, applies the Nimbus migration, starts the containers, and checks HTTPS. It does not change firewall rules. Do not point it at a host with an existing web service unless you have prepared a separate domain/reverse-proxy route; Caddy needs ports 80/443.
+From the project root, run `services/nimbus-api/deploy-vps.sh root@server [ssh-port]`. The script installs Docker from Docker's official apt repository if needed, builds and publishes the frontend, syncs the versioned Compose and Caddy files (excluding `.env`), opens `.env` for editing only on first setup, applies the Nimbus migrations, starts the containers, and checks the API health route through HTTPS. Re-running it applies the repository's current configuration while preserving server secrets. It does not change firewall rules. Do not point it at a host with an existing web service unless you have prepared a separate domain/reverse-proxy route; Caddy needs ports 80/443.
 
 ```sh
 cp deploy.env.example .env

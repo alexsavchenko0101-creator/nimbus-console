@@ -25,6 +25,8 @@ services:
       NIMBUS_OWNER_EMAIL: ${NIMBUS_OWNER_EMAIL:?Set NIMBUS_OWNER_EMAIL in .env}
       NIMBUS_OWNER_PASSWORD: ${NIMBUS_OWNER_PASSWORD:?Set NIMBUS_OWNER_PASSWORD in .env}
       NIMBUS_MODEL_RATES: ${NIMBUS_MODEL_RATES:?Set model rates in .env}
+      APINET_RUB_PER_USD: ${APINET_RUB_PER_USD:-30}
+      NIMBUS_OWNER_BALANCE_CHECK: ${NIMBUS_OWNER_BALANCE_CHECK:-false}
       NIMBUS_ALLOWED_MODELS: ${NIMBUS_ALLOWED_MODELS:-}
     depends_on:
       db:
@@ -47,6 +49,7 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /var/www/nimbus-console:/var/www/nimbus-console:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
