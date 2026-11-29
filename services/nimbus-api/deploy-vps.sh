@@ -102,18 +102,23 @@ apply_migration() {
   echo "Applying $migration"
   docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "migrations/$migration"
 }
+db_query() {
+  local query="$1"
+  docker compose exec -T db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$query"
+}
 for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql 010_chats.sql; do
   apply_migration "$migration"
 done
-job_constraint_present="$(docker compose exec -T db sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT 1 FROM pg_constraint WHERE conname = 'nimbus_background_jobs_webhook_url_check' LIMIT 1;\"")"
-if [[ "$job_constraint_present" != "1" ]]; then
+job_constraint_present="$(db_query "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'nimbus_background_jobs_webhook_url_check');")"
+if [[ "$job_constraint_present" != "t" ]]; then
   apply_migration 011_background_jobs_enhancements.sql
 fi
-email_verified_column_present="$(docker compose exec -T db sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'nimbus_users' AND column_name = 'email_verified' LIMIT 1;\"")"
-if [[ "$email_verified_column_present" != "1" ]]; then
+email_verified_column_present="$(db_query "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'nimbus_users' AND column_name = 'email_verified');")"
+if [[ "$email_verified_column_present" != "t" ]]; then
   apply_migration 012_email_verification.sql
 fi
-docker compose up -d --build
+docker compose build api
+docker compose up -d api
 REMOTE
 
 echo "Recreating Caddy so its read-only bind mount picks up the versioned Caddyfile."
