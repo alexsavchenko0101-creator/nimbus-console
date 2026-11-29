@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nimbus}
+      POSTGRES_USER: ${POSTGRES_USER:-nimbus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - nimbus-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-nimbus}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-nimbus}
+      NIMBUS_TRUST_PROXY_HOPS: "1"
+      APINET_API_KEY: ${APINET_API_KEY:?Set APINET_API_KEY in .env}
+      NIMBUS_OWNER_EMAIL: ${NIMBUS_OWNER_EMAIL:?Set NIMBUS_OWNER_EMAIL in .env}
+      NIMBUS_OWNER_PASSWORD: ${NIMBUS_OWNER_PASSWORD:?Set NIMBUS_OWNER_PASSWORD in .env}
+      NIMBUS_MODEL_RATES: ${NIMBUS_MODEL_RATES:?Set model rates in .env}
+      NIMBUS_ALLOWED_MODELS: ${NIMBUS_ALLOWED_MODELS:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    environment:
+      NIMBUS_PUBLIC_HOST: ${NIMBUS_PUBLIC_HOST:?Set NIMBUS_PUBLIC_HOST in .env}
+      CADDY_EMAIL: ${CADDY_EMAIL:?Set CADDY_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /var/www/nimbus-console/dist:/var/www/nimbus-console/dist:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  nimbus-postgres:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,49 @@
+{
+	email RobertBuchananf9osg@outlook.com
+	default_sni 195.208.119.207
+}
+
+195.208.119.207 {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+
+	# API endpoints - Nimbus API
+	handle /v1/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Local Nimbus Console API (running on host)
+	handle /api/* {
+		reverse_proxy host.docker.internal:4178
+	}
+
+	# Install script
+	handle /install.sh {
+		reverse_proxy host.docker.internal:4178
+	}
+
+	# Releases
+	handle /releases/* {
+		reverse_proxy host.docker.internal:4178
+	}
+
+	# Static frontend - Nimbus Console web app
+	handle {
+		root * /var/www/nimbus-console/dist
+		try_files {path} /index.html
+		file_server
+
+		# Security headers
+		header {
+			X-Frame-Options "DENY"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		}
+	}
+}
