@@ -17,10 +17,10 @@ CREATE TABLE IF NOT EXISTS nimbus_payments (
   )
 );
 
-CREATE INDEX idx_nimbus_payments_user ON nimbus_payments(user_id, created_at DESC);
-CREATE INDEX idx_nimbus_payments_status ON nimbus_payments(status, created_at DESC);
-CREATE INDEX idx_nimbus_payments_order ON nimbus_payments(order_id);
-CREATE INDEX idx_nimbus_payments_payment_id ON nimbus_payments(payment_id);
+CREATE INDEX IF NOT EXISTS idx_nimbus_payments_user ON nimbus_payments(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_nimbus_payments_status ON nimbus_payments(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_nimbus_payments_order ON nimbus_payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_nimbus_payments_payment_id ON nimbus_payments(payment_id);
 
 -- Добавить тип записи в ledger для платежей
 -- (уже есть 'credit', но добавим специфичный для автоматических платежей)
