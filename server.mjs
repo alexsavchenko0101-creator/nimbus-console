@@ -258,6 +258,9 @@ async function syncChatToCloud(chat) {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
+        title: chat.title,
+        model: chat.model,
+        permissionMode: chat.permissionMode,
         messages: chat.messages,
         apiMessages: chat.apiMessages,
         remoteSessionId: chat.remoteSessionId
@@ -270,6 +273,106 @@ async function syncChatToCloud(chat) {
     }
   } catch (error) {
     console.error(`Failed to sync chat ${chat.id} to cloud:`, error.message);
+  }
+}
+
+async function migrateLocalChatsToCloud() {
+  if (!nimbusApiBase || !nimbusAccessToken || !nimbusUser) return { migrated: 0, skipped: 0 };
+
+  try {
+    // Read local chats file
+    const localFilePath = CHATS_FILE;
+    let localChats = [];
+    try {
+      const parsed = JSON.parse(await readFile(localFilePath, 'utf8'));
+      localChats = Array.isArray(parsed) ? parsed.filter(item => item && typeof item.id === 'string') : [];
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Could not read local chats for migration:', error.message);
+      return { migrated: 0, skipped: 0 };
+    }
+
+    if (localChats.length === 0) return { migrated: 0, skipped: 0 };
+
+    // Get cloud chats
+    const response = await fetch(`${nimbusApiBase}/v1/chats`, {
+      headers: { 'Authorization': `Bearer ${nimbusAccessToken}` },
+      signal: AbortSignal.timeout(15_000)
+    });
+
+    if (!response.ok) {
+      console.error('Failed to fetch cloud chats for migration:', response.status);
+      return { migrated: 0, skipped: 0 };
+    }
+
+    const cloudData = await response.json();
+    const cloudChats = Array.isArray(cloudData.chats) ? cloudData.chats : [];
+    const cloudChatIds = new Set(cloudChats.map(chat => chat.id));
+
+    let migrated = 0;
+    let skipped = 0;
+
+    // Upload local chats that don't exist in cloud
+    for (const chat of localChats) {
+      if (cloudChatIds.has(chat.id)) {
+        skipped++;
+        continue;
+      }
+
+      try {
+        // Create chat in cloud with full data
+        const createResponse = await fetch(`${nimbusApiBase}/v1/chats`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${nimbusAccessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            projectId: chat.projectId || null,
+            profileId: chat.profileId || null,
+            model: chat.model || 'claude-sonnet-5-5'
+          }),
+          signal: AbortSignal.timeout(10_000)
+        });
+
+        if (!createResponse.ok) {
+          console.error(`Failed to create chat ${chat.id} in cloud:`, createResponse.status);
+          continue;
+        }
+
+        const createdChat = await createResponse.json();
+
+        // Update with full content
+        const updateResponse = await fetch(`${nimbusApiBase}/v1/chats/${createdChat.id}`, {
+          method: 'PUT',
+          headers: {
+            'Authorization': `Bearer ${nimbusAccessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            title: chat.title || 'Новый чат',
+            model: chat.model || 'claude-sonnet-5-5',
+            permissionMode: chat.permissionMode || 'auto',
+            messages: chat.messages || [],
+            apiMessages: chat.apiMessages || [],
+            remoteSessionId: chat.remoteSessionId || null
+          }),
+          signal: AbortSignal.timeout(15_000)
+        });
+
+        if (updateResponse.ok) {
+          migrated++;
+          console.log(`Migrated chat ${chat.id} (${chat.title}) to cloud`);
+        }
+      } catch (error) {
+        console.error(`Failed to migrate chat ${chat.id}:`, error.message);
+      }
+    }
+
+    console.log(`Chat migration complete: ${migrated} migrated, ${skipped} skipped`);
+    return { migrated, skipped };
+  } catch (error) {
+    console.error('Chat migration error:', error.message);
+    return { migrated: 0, skipped: 0 };
   }
 }
 function validHost(host) {
@@ -584,6 +687,16 @@ app.post('/api/internal/nimbus-session', async (req, res) => {
     if (nimbusUser?.id && nimbusUser.id !== nextUser?.id) closeUserWorkspaceProcesses();
     nimbusUser = nextUser;
     await setAccountScope(nimbusUser?.id || '');
+
+    // Auto-migrate local chats to cloud
+    migrateLocalChatsToCloud().then(result => {
+      if (result.migrated > 0) {
+        console.log(`Auto-migrated ${result.migrated} local chats to cloud for user ${nimbusUser?.id}`);
+      }
+    }).catch(err => {
+      console.error('Auto-migration failed:', err.message);
+    });
+
     res.json({ configured: true });
   } catch { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); res.status(502).json({ error: 'Не удалось подключиться к Nimbus API.' }); }
 });
@@ -770,6 +883,24 @@ app.get('/api/chats', guardLocal, async (req, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
   const chats = await readChats();
   res.json(chats.filter(chat => !projectId || chat.projectId === projectId).sort((a, b) => b.updatedAt - a.updatedAt));
+});
+
+app.post('/api/chats/migrate', guardLocal, async (_req, res) => {
+  if (!nimbusApiBase || !nimbusAccessToken || !nimbusUser) {
+    return res.status(401).json({ error: 'Войдите в аккаунт Nimbus для миграции чатов.' });
+  }
+
+  try {
+    const result = await migrateLocalChatsToCloud();
+    res.json({
+      success: true,
+      migrated: result.migrated,
+      skipped: result.skipped,
+      message: `Перенесено ${result.migrated} чатов, пропущено ${result.skipped}`
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Не удалось выполнить миграцию чатов.' });
+  }
 });
 app.post('/api/chats', guardLocal, async (req, res) => {
   const requestedProjectId = typeof req.body?.projectId === 'string' ? req.body.projectId : null;
