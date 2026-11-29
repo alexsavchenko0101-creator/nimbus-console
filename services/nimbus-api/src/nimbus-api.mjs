@@ -551,6 +551,22 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     } catch (error) { fail(res, 500, 'Не удалось загрузить историю платежей.'); }
   });
 
+  function applyUserMarkup(model, user) {
+    // Owner uses base rates, other users pay 20% markup
+    if (user?.role === 'owner') return model;
+    const markup = 1.2;
+    return {
+      ...model,
+      inputKopecksPerMillion: model.inputKopecksPerMillion ? Math.ceil(model.inputKopecksPerMillion * markup) : null,
+      outputKopecksPerMillion: model.outputKopecksPerMillion ? Math.ceil(model.outputKopecksPerMillion * markup) : null,
+      cacheWrite5mKopecksPerMillion: model.cacheWrite5mKopecksPerMillion ? Math.ceil(model.cacheWrite5mKopecksPerMillion * markup) : null,
+      cacheWrite1hKopecksPerMillion: model.cacheWrite1hKopecksPerMillion ? Math.ceil(model.cacheWrite1hKopecksPerMillion * markup) : null,
+      cacheReadKopecksPerMillion: model.cacheReadKopecksPerMillion ? Math.ceil(model.cacheReadKopecksPerMillion * markup) : null,
+      cacheWriteKopecksPerMillion: model.cacheWriteKopecksPerMillion ? Math.ceil(model.cacheWriteKopecksPerMillion * markup) : null,
+      imageKopecksPerImage: model.imageKopecksPerImage ? Math.ceil(model.imageKopecksPerImage * markup) : undefined
+    };
+  }
+
   async function fetchModels() {
     if (Date.now() < modelCache.until) return modelCache.models;
     const response = await fetch(`${apinetOrigin}/v1/models`, { headers: { Authorization: `Bearer ${apinetKey}` }, signal: AbortSignal.timeout(20_000) });
@@ -586,13 +602,22 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     return modelCache.models;
   }
 
-  app.get('/v1/models', auth, async (_req, res) => {
-    try { res.json({ data: await fetchModels() }); }
+  app.get('/v1/models', auth, async (req, res) => {
+    try {
+      const models = await fetchModels();
+      const userModels = models.map(model => applyUserMarkup(model, req.user));
+      res.json({ data: userModels });
+    }
     catch { fail(res, 502, 'Не удалось загрузить каталог моделей.'); }
   });
 
-  app.get('/v1/images/models', auth, async (_req, res) => {
-    try { res.json({ data: (await fetchModels()).filter(item => item.imageEnabled) }); }
+  app.get('/v1/images/models', auth, async (req, res) => {
+    try {
+      const models = await fetchModels();
+      const imageModels = models.filter(item => item.imageEnabled);
+      const userModels = imageModels.map(model => applyUserMarkup(model, req.user));
+      res.json({ data: userModels });
+    }
     catch { fail(res, 502, 'Не удалось загрузить модели изображений.'); }
   });
 
@@ -690,8 +715,9 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     if (!modelId || !prompt || prompt.length > 8000) return fail(res, 400, 'Укажите модель и описание изображения (до 8 000 символов).');
     let models;
     try { models = await fetchModels(); } catch { return fail(res, 502, 'Не удалось проверить каталог моделей.'); }
-    const model = models.find(item => item.id === modelId && item.imageEnabled);
-    if (!model) return fail(res, 400, 'Для этой модели ещё не настроен тариф за изображение Nimbus.');
+    const baseModel = models.find(item => item.id === modelId && item.imageEnabled);
+    if (!baseModel) return fail(res, 400, 'Для этой модели ещё не настроен тариф за изображение Nimbus.');
+    const model = applyUserMarkup(baseModel, req.user);
     const count = Math.max(1, Math.min(1, Number(req.body?.n) || 1));
     const requestedFormat = ['png', 'jpeg', 'webp'].includes(req.body?.format) ? req.body.format : 'png';
     const size = ['1024x1024', '1536x1024', '1024x1536'].includes(req.body?.size) ? req.body.size : '1024x1024';
@@ -761,8 +787,9 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
     let models;
     try { models = await fetchModels(); } catch { return fail(res, 502, 'Не удалось проверить доступные модели.'); }
-    const model = models.find(item => item.id === body.model);
-    if (!model?.enabled) return fail(res, 400, 'Для этой модели ещё не настроен тариф Nimbus.');
+    const baseModel = models.find(item => item.id === body.model);
+    if (!baseModel?.enabled) return fail(res, 400, 'Для этой модели ещё не настроен тариф Nimbus.');
+    const model = applyUserMarkup(baseModel, req.user);
     const maxTokens = Math.max(1, Math.min(8192, Number(body.max_tokens) || 8192));
     let inputReservedTokens;
     try {
