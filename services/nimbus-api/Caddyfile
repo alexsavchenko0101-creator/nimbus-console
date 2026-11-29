@@ -1,15 +1,51 @@
 {
 	email {$CADDY_EMAIL}
 	default_sni 195.208.119.207
+	servers {
+		protocols h1 h2
+	}
 }
 
-{$NIMBUS_PUBLIC_HOST} {
+195.208.119.207 {
 	tls {
 		issuer acme {
 			profile shortlived
 		}
 	}
-	reverse_proxy api:8080 {
-		flush_interval -1
+
+	# Global security headers
+	header {
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# API endpoints
+	handle /v1/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Install script
+	handle /install.sh {
+		root * /var/www/nimbus-console/dist
+		file_server
+	}
+
+	# Releases
+	handle_path /releases/* {
+		root * /var/www/nimbus-console/releases
+		file_server
+	}
+
+	# Frontend
+	handle {
+		root * /var/www/nimbus-console/dist
+		try_files {path} /index.html
+		file_server
 	}
 }
