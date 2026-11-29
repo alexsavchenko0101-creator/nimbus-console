@@ -1239,7 +1239,7 @@ function App() {
     setUpdateCheckError('');
     try {
       // Try GitHub releases first
-      const githubResponse = await fetch('https://api.github.com/repos/nimbus-cloud/nimbus-console/releases/latest', {
+      const githubResponse = await fetch('https://api.github.com/repos/alexsavchenko0101-creator/nimbus-console/releases/latest', {
         headers: { 'Accept': 'application/vnd.github.v3+json' }
       });
 
