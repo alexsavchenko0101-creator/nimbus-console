@@ -33,6 +33,7 @@ const setupWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const authProxyWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const sessions = new Map();
 const chatSessions = new Map();
+const pendingChatWrites = new Map();
 const setupSessions = new Set();
 const authProxySessions = new Set();
 const toolApprovalWaiters = new Map();
@@ -161,65 +162,85 @@ async function saveProjects(projects) {
   await chmod(CONFIG_DIR, 0o700);
   await chmod(PROJECTS_FILE, 0o600);
 }
+function recoverChatReplies(chat, backup) {
+  if (!chat.messages?.some(message => message.status === 'streaming')) return chat;
+  const saved = new Map(backup?.messages?.map(message => [message.id, message]));
+  let restoredReply = false;
+  chat.messages = chat.messages.map(message => {
+    if (message.status !== 'streaming') return message;
+    const copy = saved.get(message.id);
+    if (copy?.role === 'assistant' && (copy.content || copy.attachments?.length || copy.status === 'complete') &&
+        (!message.content || (typeof copy.content === 'string' && copy.content.startsWith(message.content)))) {
+      restoredReply = true;
+      message = { ...message, ...copy };
+    }
+    if (message.status !== 'streaming') return message;
+    return { ...message, status: message.content ? 'incomplete' : 'error' };
+  });
+  if (restoredReply && backup.apiMessages?.length && chat.messages.length === backup.messages.length &&
+      chat.messages.every((message, index) => message.id === backup.messages[index].id)) {
+    chat.apiMessages = backup.apiMessages;
+  }
+  return chat;
+}
+
+async function readChatBackup() {
+  try {
+    const parsed = JSON.parse(await readFile(CHATS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter(chat => chat && typeof chat.id === 'string' && Array.isArray(chat.messages)) : [];
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('Could not read local chats:', error.message);
+    return [];
+  }
+}
+
 async function readChats() {
-  // If authenticated with Nimbus API, fetch from cloud
+  const scope = accountScopeId;
+  if (!chatStoreCache) {
+    const backup = await readChatBackup();
+    if (scope !== accountScopeId) return [];
+    chatStoreCache ??= backup.map(chat => recoverChatReplies(chat));
+  }
   if (nimbusApiBase && nimbusAccessToken && nimbusUser) {
     try {
       const response = await fetch(`${nimbusApiBase}/v1/chats`, {
         headers: { Authorization: `Bearer ${nimbusAccessToken}` },
         signal: AbortSignal.timeout(10_000)
       });
+      if (scope !== accountScopeId) return [];
       if (response.status === 401) {
-        // Token expired, fall back to local
         nimbusApiBase = '';
         nimbusAccessToken = '';
         nimbusUser = null;
         await setAccountScope();
-        return readChats(); // Retry with local storage
+        return readChats();
       }
       if (!response.ok) throw new Error(`API returned ${response.status}`);
       const data = await response.json();
-      chatStoreCache = Array.isArray(data.chats) ? data.chats : [];
-      return chatStoreCache;
+      if (scope !== accountScopeId) return [];
+      const backups = new Map(chatStoreCache.map(chat => [chat.id, chat]));
+      chatStoreCache = (Array.isArray(data.chats) ? data.chats : []).map(chat => {
+        const session = chatSessions.get(chat.id);
+        if (session?.scope === scope && session.busy) return session.chat;
+        const pending = pendingChatWrites.get(chat.id);
+        if (pending?.scope === scope) return pending.chat;
+        const restored = recoverChatReplies(chat, backups.get(chat.id));
+        if (session?.scope === scope) session.chat = restored;
+        return restored;
+      });
     } catch (error) {
       console.error('Failed to fetch chats from cloud, using local cache:', error.message);
-      // Fall through to local storage
     }
   }
-
-  // Local storage (guest mode or cloud unavailable)
-  if (chatStoreCache) return chatStoreCache;
-  const scope = accountScopeId;
-  const filePath = CHATS_FILE;
-  try {
-    const parsed = JSON.parse(await readFile(filePath, 'utf8'));
-    if (scope !== accountScopeId) return [];
-    chatStoreCache = Array.isArray(parsed) ? parsed.filter(item => item && typeof item.id === 'string' && Array.isArray(item.messages)) : [];
-    let recovered = false;
-    for (const chat of chatStoreCache) for (const message of chat.messages) {
-      if (message.status === 'streaming') { message.status = message.content ? 'incomplete' : 'error'; recovered = true; }
-    }
-    if (recovered) scheduleChatSave();
-  } catch (error) {
-    if (scope !== accountScopeId) return [];
-    if (error.code !== 'ENOENT') console.error('Could not read local chats:', error.message);
-    chatStoreCache = [];
-  }
-  return chatStoreCache;
-}
-
-async function saveChatsToCloud(chats) {
-  if (!nimbusApiBase || !nimbusAccessToken || !nimbusUser) return false;
-  // Cloud save is handled per-chat on updates, not bulk
-  return true;
+  return scope === accountScopeId ? chatStoreCache : [];
 }
 
 function scheduleChatSave() {
+  const scope = accountScopeId;
   clearTimeout(chatSaveTimer);
   chatSaveTimer = setTimeout(async () => {
     // If using cloud storage, individual chat updates are synced via API
     // Local file is still saved as backup/cache
-    const scope = accountScopeId;
     const directory = CONFIG_DIR;
     const filePath = CHATS_FILE;
     try {
@@ -239,41 +260,28 @@ function pushChatMessage(chat, message) {
   chat.messages.push(message);
   if (chat.messages.length > 500) chat.messages.splice(0, chat.messages.length - 500);
   chat.updatedAt = Date.now();
-  scheduleChatSave();
-
-  // Sync to cloud if authenticated
-  if (nimbusApiBase && nimbusAccessToken && nimbusUser && chat.id) {
-    syncChatToCloud(chat).catch(err => console.error('Failed to sync chat message to cloud:', err.message));
-  }
 }
 
-async function syncChatToCloud(chat) {
+// Keep the starting snapshot and the final reply in turn order, even on a slow connection.
+function saveChatTurn(record, starting = false) {
+  if (record.scope !== accountScopeId) return;
+  scheduleChatSave();
   if (!nimbusApiBase || !nimbusAccessToken || !nimbusUser) return;
-
-  try {
-    const response = await fetch(`${nimbusApiBase}/v1/chats/${chat.id}`, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${nimbusAccessToken}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        title: chat.title,
-        model: chat.model,
-        permissionMode: chat.permissionMode,
-        messages: chat.messages,
-        apiMessages: chat.apiMessages,
-        remoteSessionId: chat.remoteSessionId
-      }),
-      signal: AbortSignal.timeout(10_000)
-    });
-
-    if (!response.ok && response.status !== 401) {
-      console.error(`Failed to sync chat ${chat.id} to cloud: ${response.status}`);
-    }
-  } catch (error) {
-    console.error(`Failed to sync chat ${chat.id} to cloud:`, error.message);
-  }
+  const { chat, scope } = record;
+  const url = `${nimbusApiBase}/v1/chats/${chat.id}`;
+  const headers = { Authorization: `Bearer ${nimbusAccessToken}`, 'Content-Type': 'application/json' };
+  const body = JSON.stringify({
+    ...(starting ? { title: chat.title, model: chat.model, permissionMode: chat.permissionMode } : {}),
+    messages: chat.messages, apiMessages: chat.apiMessages, remoteSessionId: chat.remoteSessionId
+  });
+  const previous = pendingChatWrites.get(chat.id)?.done;
+  const done = Promise.resolve(previous).then(async () => {
+    const response = await fetch(url, { method: 'PUT', headers, body, signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  }).catch(error => console.error(`Could not sync chat ${chat.id}:`, error.message)).finally(() => {
+    if (pendingChatWrites.get(chat.id)?.done === done) pendingChatWrites.delete(chat.id);
+  });
+  pendingChatWrites.set(chat.id, { scope, chat, done });
 }
 
 async function migrateLocalChatsToCloud() {
@@ -943,7 +951,7 @@ app.post('/api/chats', guardLocal, async (req, res) => {
 
       // Update local cache
       const chats = await readChats();
-      chats.unshift(chat);
+      if (!getChatById(chat.id, chats)) chats.unshift(chat);
       chatStoreCache = chats;
       scheduleChatSave();
 
@@ -1006,14 +1014,12 @@ app.put('/api/chats/:id', guardLocal, async (req, res) => {
 
       // Update local cache
       const chats = await readChats();
-      const index = chats.findIndex(c => c.id === chatId);
-      if (index >= 0) {
-        chats[index] = updatedChat;
-        chatStoreCache = chats;
+      const cached = getChatById(chatId, chats);
+      if (cached) {
+        Object.assign(cached, updateData, { updatedAt: updatedChat.updatedAt });
         scheduleChatSave();
       }
-
-      return res.json(updatedChat);
+      return res.json(cached || updatedChat);
     } catch (error) {
       console.error('Failed to update chat in cloud:', error.message);
       return res.status(503).json({ error: 'Cloud service unavailable.' });
@@ -1670,7 +1676,9 @@ async function readApinetMessage(record, signal, options = {}) {
   const response = await fetch(`${nimbusApiBase}/v1/messages`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${nimbusAccessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: record.chat.model, max_tokens: Math.max(1, Math.min(8192, Number(options.maxTokens) || 8192)), stream: true, system, tools, messages: record.chat.apiMessages || [] }),
+    body: JSON.stringify({ model: record.chat.model, max_tokens: Math.max(1, Math.min(8192, Number(options.maxTokens) || 8192)), stream: true,
+      system: system + '\nAnswer in Russian by default. Follow the user’s explicit language preference or the clear language of their request. For an ambiguous fragment or a single letter, briefly ask in Russian what they need. Avoid commenting on their alphabet or guessing that they are testing the interface.',
+      tools, messages: record.chat.apiMessages || [] }),
     signal
   });
   if (!response.ok) {
@@ -1812,7 +1820,7 @@ async function startLocalAgentTurn(record, userText, images = []) {
     const assistant = record.chat.messages.find(item => item.id === record.currentAssistantMessageId);
     if (assistant && assistant.status === 'streaming') assistant.status = failed ? (assistant.content ? 'incomplete' : 'error') : controller.signal.aborted ? (assistant.content ? 'incomplete' : 'error') : 'complete';
     record.chat.updatedAt = Date.now();
-    scheduleChatSave();
+    saveChatTurn(record);
     record.currentAssistantMessageId = null;
     record.currentUserMessageId = null;
   }
@@ -2212,7 +2220,7 @@ chatWss.on('connection', ws => {
       if (assistant && assistant.status === 'streaming') assistant.status = event.stopped ? (assistant.content ? 'incomplete' : 'error') : 'complete';
       target.busy = false;
       target.chat.updatedAt = Date.now();
-      scheduleChatSave();
+      if (assistant) saveChatTurn(target);
       sendRecord(target, { type: 'done', messageId: target.currentAssistantMessageId, sessionId: target.chat.remoteSessionId });
       target.currentAssistantMessageId = null;
       target.currentUserMessageId = null;
@@ -2223,7 +2231,7 @@ chatWss.on('connection', ws => {
       if (assistant) assistant.status = assistant.content ? 'incomplete' : 'error';
       target.busy = false;
       target.chat.updatedAt = Date.now();
-      scheduleChatSave();
+      if (assistant) saveChatTurn(target);
       sendRecord(target, { type: 'error', message: event.message || 'Ошибка Claude Code.', messageId: target.currentAssistantMessageId });
       target.currentAssistantMessageId = null;
       target.currentUserMessageId = null;
@@ -2239,7 +2247,7 @@ chatWss.on('connection', ws => {
     const args = buildSshArgs(activeProfile, { interactive: false, remoteCommand });
     const command = `stty -echo; exec ssh ${args.map(shellQuote).join(' ')}`;
     const created = {
-      id: chat.id, chat, profile, project, ws, child: null, ready: false, root: project.path,
+      id: chat.id, scope: accountScopeId, chat, profile, project, ws, child: null, ready: false, root: project.path,
       busy: false, readyEver: false, currentAssistantMessageId: null, currentUserMessageId: null,
       bridgeBuffer: '', authBuffer: '', startupLog: '', awaitingPassword: false,
       pendingClaudeProxyPassword: claudeProxyPassword, detachTimer: null,
@@ -2284,11 +2292,11 @@ chatWss.on('connection', ws => {
         created.ready = false;
         created.busy = false;
         created.pendingClaudeProxyPassword = null;
-        if (created.chat.messages.some(item => item.id === created.currentAssistantMessageId && item.status === 'streaming')) {
-          const assistant = created.chat.messages.find(item => item.id === created.currentAssistantMessageId);
-          if (assistant) assistant.status = assistant.content ? 'incomplete' : 'error';
+        const assistant = created.chat.messages.find(item => item.id === created.currentAssistantMessageId);
+        if (assistant?.status === 'streaming') {
+          assistant.status = assistant.content ? 'incomplete' : 'error';
+          saveChatTurn(created);
         }
-        scheduleChatSave();
         if (!created.readyEver) {
           sendRecord(created, { type: 'error', message: created.startupLog.trim().slice(-1500) || `SSH завершился до запуска Claude Code (код ${exitCode}${signal ? `, сигнал ${signal}` : ''}).` });
         } else sendRecord(created, { type: 'connection-closed', exitCode, signal });
@@ -2333,7 +2341,7 @@ chatWss.on('connection', ws => {
         if (existing) chatSessions.delete(chat.id);
         const chatOnly = !project;
         const agentProject = project || { id: null, name: 'Без проекта', mode: 'local', path: '' };
-        const created = { id: chat.id, chat, project: agentProject, profile: null, local: true, chatOnly, ws, ready: true, root: project?.path || '', busy: false, currentAssistantMessageId: null, currentUserMessageId: null, projectId: project?.id || null, profileId: null, abortController: null, pendingApprovalId: null };
+        const created = { id: chat.id, scope: accountScopeId, chat, project: agentProject, profile: null, local: true, chatOnly, ws, ready: true, root: project?.path || '', busy: false, currentAssistantMessageId: null, currentUserMessageId: null, projectId: project?.id || null, profileId: null, abortController: null, pendingApprovalId: null };
         chatSessions.set(chat.id, created);
         attachExisting(created);
         return;
@@ -2382,7 +2390,7 @@ chatWss.on('connection', ws => {
         permissionMode: record.chat.permissionMode
       })}\n`);
       send({ type: 'turn-start', userMessageId, assistantMessageId, title: record.chat.title });
-      scheduleChatSave();
+      saveChatTurn(record, true);
       if (record.local) { void startLocalAgentTurn(record, message.text, message.images); return; }
       return;
     }

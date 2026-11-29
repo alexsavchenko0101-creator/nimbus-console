@@ -1867,11 +1867,12 @@ function App() {
   const createChat = async (project = selectedProject) => {
     try {
       const chat = await api('/api/chats', { method: 'POST', body: JSON.stringify({ projectId: project?.id || null, model: project ? (project.mode === 'local' ? defaultModel : 'sonnet') : defaultModel }) });
-      setChats(current => [chat, ...current]);
+      const initializedChat = { ...chat, messages: chat.messages || [] };
+      setChats(current => [initializedChat, ...current]);
       setSelectedProjectId(project?.id || null); if (project?.serverId) setSelectedId(project.serverId); setActiveChatId(chat.id);
-      setChatStatus('idle'); setChatError(''); setChatActivity(''); setChatBusy(false); setChatInput('');
+      setChatStatus('idle'); setChatError(''); setChatActivity(''); setChatBusy(false);
       setShowFiles(false);
-      return chat;
+      return initializedChat;
     } catch (error) { setChatError(error.message); return null; }
   };
 
@@ -1893,10 +1894,12 @@ function App() {
   const dispatchChatPrompt = (chat, text, images = []) => {
     const socket = chatSocketRef.current;
     if (!chat || socket?.readyState !== WebSocket.OPEN || chatSocketIdRef.current !== chat.id) return;
+
     const userMessageId = crypto.randomUUID();
     const assistantMessageId = crypto.randomUUID();
     const createdAt = Date.now();
     const title = chat.title === 'Новый чат' ? text.replace(/\s+/g, ' ').trim().slice(0, 72) : chat.title;
+
     updateChat(chat.id, current => ({
       title, updatedAt: createdAt,
       messages: [...(current.messages || []),
@@ -1988,16 +1991,26 @@ function App() {
     const images = chatImages;
     if ((!text && !images.length) || chatBusy) return;
     const promptText = text || 'Проанализируй изображение.';
+
+    // Clear input immediately after capturing values
+    setChatInput('');
+    setChatImages([]);
+
     if (selectedProject?.mode === 'local' || gatewayChat) {
       if (!gatewayConfigured || (!ownerBalanceCheckDisabled && Number(account?.balance?.amountKopecks) <= 0)) { setAccountModal(true); return; }
+
       let chat = activeChat;
-      if (!chat || (selectedProject ? chat.projectId !== selectedProject.id : chat.projectId)) chat = await createChat(selectedProject || null);
-      if (!chat) return;
-      setChatInput('');
+      if (!chat || (selectedProject ? chat.projectId !== selectedProject.id : chat.projectId)) {
+        chat = await createChat(selectedProject || null);
+        if (!chat) return;
+      }
+
       const socket = chatSocketRef.current;
-      if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.OPEN) dispatchChatPrompt(chat, promptText, images);
-      else connectChat(chat, { text: promptText, images });
-      setChatImages([]);
+      if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.OPEN) {
+        dispatchChatPrompt(chat, promptText, images);
+      } else {
+        connectChat(chat, { text: promptText, images });
+      }
       return;
     }
     const projectProfile = selectedProject && profiles.find(item => item.id === selectedProject.serverId);
@@ -2006,27 +2019,32 @@ function App() {
       return;
     }
     if (!selectedProject) { setChatError('Сначала создайте проект и укажите папку на сервере.'); setProjectModal({}); return; }
+
     let chat = activeChat;
-    if (!chat || chat.projectId !== selectedProject.id) chat = await createChat(selectedProject);
-    if (!chat) return;
-    setChatInput('');
+    if (!chat || chat.projectId !== selectedProject.id) {
+      chat = await createChat(selectedProject);
+      if (!chat) return;
+    }
+
     const socket = chatSocketRef.current;
     if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.OPEN) {
-      dispatchChatPrompt(chat, promptText, images); setChatImages([]); return;
+      dispatchChatPrompt(chat, promptText, images);
+      return;
     }
     if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.CONNECTING) {
-      pendingChatPromptRef.current = { chatId: chat.id, text: promptText, images }; setChatBusy(true); setChatActivity('Подключаемся к серверу…'); setChatInput(''); setChatImages([]); return;
+      pendingChatPromptRef.current = { chatId: chat.id, text: promptText, images };
+      setChatBusy(true);
+      setChatActivity('Подключаемся к серверу…');
+      return;
     }
     const profile = profiles.find(item => item.id === chat.profileId) || profiles.find(item => item.id === selectedProject.serverId);
     if (!profile) { setChatError('У проекта не найден сервер. Измените настройки проекта.'); return; }
     if (needsProxyPassword(profile) || profile.claudeProxyUsername) {
       setChatCredentialsPrompt({ chat, text: promptText, images, profile });
       setChatCredentials({ proxyPassword: '', claudeProxyPassword: '' });
-      setChatImages([]);
       return;
     }
     connectChat(chat, { text: promptText, images });
-    setChatImages([]);
   };
 
   const approveTool = approved => {
