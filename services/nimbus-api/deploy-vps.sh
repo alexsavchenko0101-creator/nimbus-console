@@ -19,6 +19,13 @@ fi
 command -v ssh >/dev/null || { echo "Install OpenSSH client first." >&2; exit 1; }
 command -v rsync >/dev/null || { echo "Install rsync first." >&2; exit 1; }
 command -v npm >/dev/null || { echo "Install Node.js and npm first." >&2; exit 1; }
+desktop_version="$(node -p "require('$project_dir/package.json').version")"
+release_asset="Nimbus-Console-${desktop_version}-arm64.dmg"
+release_path="$project_dir/release/$release_asset"
+if [[ ! -f "$release_path" ]]; then
+  echo "Missing $release_path. Build the macOS arm64 release first with npm run desktop:mac." >&2
+  exit 1
+fi
 
 echo "Building the Nimbus frontend for Caddy."
 (cd "$project_dir" && npm run build)
@@ -76,12 +83,38 @@ ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p /var/www/nimbus-conso
 rsync -az \
   -e "ssh -p $ssh_port -o ConnectTimeout=8" \
   "$project_dir/dist/" "$target:/var/www/nimbus-console/dist/"
+echo "Publishing the macOS arm64 release asset to the server."
+rsync -az \
+  -e "ssh -p $ssh_port -o ConnectTimeout=8" \
+  "$release_path" "$target:/var/www/nimbus-console/releases/"
 
 echo "Preparing the remote environment file (existing secrets are preserved)."
 ssh -p "$ssh_port" -t "$target" "cd '$remote_dir' && if [ ! -f .env ]; then cp deploy.env.example .env && chmod 600 .env && vi .env; fi"
 
 echo "Applying the Nimbus API migrations and starting the API."
-ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose config --quiet && docker compose up -d db && for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql; do docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"' < 'migrations/'\$migration || exit 1; done && docker compose up -d --build"
+ssh -p "$ssh_port" "$target" 'bash -s' <<'REMOTE'
+set -euo pipefail
+cd /opt/nimbus-api
+docker compose config --quiet
+docker compose up -d db
+apply_migration() {
+  local migration="$1"
+  echo "Applying $migration"
+  docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "migrations/$migration"
+}
+for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql 010_chats.sql; do
+  apply_migration "$migration"
+done
+job_constraint_present="$(docker compose exec -T db sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT 1 FROM pg_constraint WHERE conname = 'nimbus_background_jobs_webhook_url_check' LIMIT 1;\"")"
+if [[ "$job_constraint_present" != "1" ]]; then
+  apply_migration 011_background_jobs_enhancements.sql
+fi
+email_verified_column_present="$(docker compose exec -T db sh -c "psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'nimbus_users' AND column_name = 'email_verified' LIMIT 1;\"")"
+if [[ "$email_verified_column_present" != "1" ]]; then
+  apply_migration 012_email_verification.sql
+fi
+docker compose up -d --build
+REMOTE
 
 echo "Recreating Caddy so its read-only bind mount picks up the versioned Caddyfile."
 ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose up -d --force-recreate caddy && docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"

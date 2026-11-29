@@ -54,6 +54,34 @@ function modelCatalogMetadata(item) {
   return result;
 }
 
+function appVersionInfo() {
+  const version = '0.8.3';
+  const githubRelease = `https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v${version}`;
+  const publicHost = String(process.env.NIMBUS_PUBLIC_HOST || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const serverRelease = publicHost ? `https://${publicHost}/releases` : githubRelease;
+  const arm64Download = `${serverRelease}/Nimbus-Console-${version}-arm64.dmg`;
+  return {
+    version,
+    releaseDate: '2026-11-29',
+    changelog: [
+      'Длинные ответы автоматически продолжаются в том же чате',
+      'Старая история автоматически сжимается в краткий контекст',
+      'Полная видимая переписка сохраняется'
+    ],
+    downloads: {
+      mac: {
+        arm64: arm64Download,
+        x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.dmg'
+      },
+      linux: {
+        x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.AppImage',
+        arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.AppImage'
+      }
+    },
+    downloadUrl: arm64Download
+  };
+}
+
 /** Compose the hosted Nimbus identity and prepaid model relay. APINET secrets stay here. */
 export function createNimbusApi({ identity, pool = null, modelRateStore = null, emailService = null, apinetKey, apinetOrigin = 'https://apinet.cloud', apinetRubPerUsd = 30, ownerApinetBalanceCheck = false, allowedModels = null, modelRates = {}, casheraConfig = null }) {
   if (!identity || typeof identity.authenticate !== 'function') throw new TypeError('Nimbus identity service is required.');
@@ -107,54 +135,9 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   };
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
-  app.get('/v1/app/version', (_req, res) => {
-    res.json({
-      version: '0.8.2',
-      releaseDate: '2026-11-29',
-      changelog: [
-        'Улучшена безопасность API - добавлены security headers',
-        'Добавлено логирование событий безопасности',
-        'Создана таблица для облачного хранения чатов',
-        'Исправлена валидация model ID для защиты от инъекций'
-      ],
-      downloads: {
-        mac: {
-          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.dmg',
-          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.dmg'
-        },
-        linux: {
-          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.AppImage',
-          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.AppImage'
-        }
-      },
-      // Legacy support for old clients
-      downloadUrl: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.dmg'
-    });
-  });
+  app.get('/v1/app/version', (_req, res) => res.json(appVersionInfo()));
   // Alias for gateway path
-  app.get('/api/gateway/app-version', (_req, res) => {
-    res.json({
-      version: '0.8.2',
-      releaseDate: '2026-11-29',
-      changelog: [
-        'Улучшена безопасность API - добавлены security headers',
-        'Добавлено логирование событий безопасности',
-        'Создана таблица для облачного хранения чатов',
-        'Исправлена валидация model ID для защиты от инъекций'
-      ],
-      downloads: {
-        mac: {
-          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.dmg',
-          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.dmg'
-        },
-        linux: {
-          x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.AppImage',
-          arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.AppImage'
-        }
-      },
-      downloadUrl: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.dmg'
-    });
-  });
+  app.get('/api/gateway/app-version', (_req, res) => res.json(appVersionInfo()));
   app.get('/downloads/Nimbus-Console-latest.zip', async (_req, res) => {
     const archivePath = process.env.NIMBUS_UPDATE_ZIP_PATH || '/opt/nimbus-api/downloads/Nimbus-Console-latest.zip';
     try {

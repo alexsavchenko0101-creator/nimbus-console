@@ -8,7 +8,7 @@ import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
 
-const CURRENT_VERSION = '0.8.2';
+const CURRENT_VERSION = '0.8.3';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -1944,11 +1944,12 @@ function App() {
         setChatBusy(true); setChatActivity('');
         if (message.title) updateChat(chat.id, { title: message.title });
       } else if (message.type === 'delta') {
+        setChatActivity('');
         updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, content: `${item.content || ''}${message.text}`, status: 'streaming' } : item), updatedAt: Date.now() }));
       } else if (message.type === 'image') {
         updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, attachments: [...(item.attachments || []), message.image] } : item), updatedAt: Date.now() }));
       } else if (message.type === 'activity') {
-        const labels = { Read: 'Читает файл', Edit: 'Изменяет файл', Write: 'Создаёт файл', Bash: 'Выполняет команду', Glob: 'Ищет файлы', Grep: 'Ищет в коде', Task: 'Исследует задачу', WebSearch: 'Ищет в интернете', web_search: 'Ищет в интернете', WebFetch: 'Открывает страницу', web_fetch: 'Читает страницу', TodoWrite: 'Обновляет план', update_plan: 'Обновляет план работы', list_files: 'Изучает структуру проекта', find_files: 'Ищет файлы проекта', read_instructions: 'Читает правила проекта', read_file: 'Читает файл проекта', search_files: 'Ищет в коде', git_status: 'Проверяет изменения Git', git_diff: 'Проверяет diff файла', edit_file: 'Точечно изменяет файл', write_file: 'Изменяет файл проекта', run_command: 'Запускает команду' };
+        const labels = { Read: 'Читает файл', Edit: 'Изменяет файл', Write: 'Создаёт файл', Bash: 'Выполняет команду', Glob: 'Ищет файлы', Grep: 'Ищет в коде', Task: 'Исследует задачу', WebSearch: 'Ищет в интернете', web_search: 'Ищет в интернете', WebFetch: 'Открывает страницу', web_fetch: 'Читает страницу', TodoWrite: 'Обновляет план', update_plan: 'Обновляет план работы', list_files: 'Изучает структуру проекта', find_files: 'Ищет файлы проекта', read_instructions: 'Читает правила проекта', read_file: 'Читает файл проекта', search_files: 'Ищет в коде', git_status: 'Проверяет изменения Git', git_diff: 'Проверяет diff файла', edit_file: 'Точечно изменяет файл', write_file: 'Изменяет файл проекта', run_command: 'Запускает команду', context_compaction: 'Сжимает историю чата для продолжения', continue_generation: 'Продолжает длинный ответ' };
         setChatActivity(labels[message.tool] || `Работает: ${message.tool || 'инструмент'}`);
       } else if (message.type === 'plan') {
         updateChat(chat.id, { plan: Array.isArray(message.plan) ? message.plan : [] });
