@@ -8,6 +8,7 @@
     "./commerce": "./src/proxy-commerce.mjs",
     "./postgres": "./src/postgres-proxy-repository.mjs",
     "./identity": "./src/nimbus-identity.mjs",
+    "./email": "./src/nimbus-email.mjs",
     "./api": "./src/nimbus-api.mjs"
   },
   "scripts": {

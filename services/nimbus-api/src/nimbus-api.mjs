@@ -55,7 +55,7 @@ function modelCatalogMetadata(item) {
 }
 
 /** Compose the hosted Nimbus identity and prepaid model relay. APINET secrets stay here. */
-export function createNimbusApi({ identity, pool = null, modelRateStore = null, apinetKey, apinetOrigin = 'https://apinet.cloud', apinetRubPerUsd = 30, ownerApinetBalanceCheck = false, allowedModels = null, modelRates = {}, casheraConfig = null }) {
+export function createNimbusApi({ identity, pool = null, modelRateStore = null, emailService = null, apinetKey, apinetOrigin = 'https://apinet.cloud', apinetRubPerUsd = 30, ownerApinetBalanceCheck = false, allowedModels = null, modelRates = {}, casheraConfig = null }) {
   if (!identity || typeof identity.authenticate !== 'function') throw new TypeError('Nimbus identity service is required.');
   if (typeof apinetKey !== 'string' || !apinetKey.trim()) throw new Error('APINET_API_KEY must be configured on the hosted Nimbus API.');
   const rates = safeModelRates(modelRates);
@@ -192,12 +192,149 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     try {
       const result = await identity.register(req.body || {});
       loginAttempts.delete(ip);
-      logSecurityEvent('register_success', { ip, email: req.body?.email });
+      logSecurityEvent('register_success', { ip, email: req.body?.email, userId: result.user?.id });
+      
+      // Send verification email if email service is configured
+      if (emailService?.isConfigured()) {
+        try {
+          const { token } = await identity.createEmailVerificationToken(result.user.id);
+          await emailService.sendVerificationEmail({
+            email: result.user.email,
+            token,
+            userName: null
+          });
+          logSecurityEvent('verification_email_sent', { userId: result.user.id, email: result.user.email });
+        } catch (emailError) {
+          console.error('Failed to send verification email:', emailError);
+          // Don't fail registration if email fails
+        }
+      }
+      
       res.status(201).json(result);
     }
     catch (error) {
       logSecurityEvent('register_failed', { ip, email: req.body?.email, reason: error.message });
       fail(res, error.status || 400, error.message || 'Не удалось создать аккаунт.');
+    }
+  });
+
+  app.post('/v1/auth/verify-email', async (req, res) => {
+    const token = req.body?.token;
+    if (typeof token !== 'string') {
+      return fail(res, 400, 'Укажите токен верификации.');
+    }
+
+    try {
+      const result = await identity.verifyEmail(token);
+      logSecurityEvent('email_verified', { email: result.email });
+      
+      // Send welcome email if email service is configured
+      if (emailService?.isConfigured()) {
+        try {
+          await emailService.sendWelcomeEmail({
+            email: result.email,
+            userName: null
+          });
+        } catch (emailError) {
+          console.error('Failed to send welcome email:', emailError);
+        }
+      }
+      
+      res.json({ success: true, message: 'Email успешно подтверждён.' });
+    } catch (error) {
+      logSecurityEvent('email_verification_failed', { error: error.message });
+      fail(res, error.status || 400, error.message || 'Не удалось подтвердить email.');
+    }
+  });
+
+  app.post('/v1/auth/resend-verification', auth, async (req, res) => {
+    try {
+      const { token, expiresAt } = await identity.resendVerificationEmail(req.user.id);
+      
+      if (emailService?.isConfigured()) {
+        const emailResult = await emailService.sendVerificationEmail({
+          email: req.user.email,
+          token,
+          userName: null
+        });
+        
+        if (!emailResult.success) {
+          return fail(res, 503, 'Не удалось отправить письмо. Попробуйте позже.');
+        }
+        
+        logSecurityEvent('verification_email_resent', { userId: req.user.id, email: req.user.email });
+        res.json({ success: true, message: 'Письмо с подтверждением отправлено.', expiresAt });
+      } else {
+        res.json({ success: false, message: 'Email-сервис не настроен.' });
+      }
+    } catch (error) {
+      logSecurityEvent('verification_resend_failed', { userId: req.user.id, error: error.message });
+      fail(res, error.status || 400, error.message || 'Не удалось отправить письмо.');
+    }
+  });
+
+  app.post('/v1/auth/forgot-password', async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!takeAuthAttempt(req)) {
+      logSecurityEvent('forgot_password_rate_limited', { ip, email: req.body?.email });
+      return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
+    }
+
+    const email = req.body?.email;
+    if (typeof email !== 'string') {
+      return fail(res, 400, 'Укажите email.');
+    }
+
+    try {
+      const result = await identity.createPasswordResetToken(email);
+      
+      // Always return success to prevent email enumeration
+      if (result.emailSent && emailService?.isConfigured()) {
+        try {
+          await emailService.sendPasswordResetEmail({
+            email,
+            token: result.token,
+            userName: null
+          });
+          logSecurityEvent('password_reset_email_sent', { email });
+        } catch (emailError) {
+          console.error('Failed to send password reset email:', emailError);
+        }
+      }
+      
+      res.json({ 
+        success: true, 
+        message: 'Если аккаунт с таким email существует, на него будет отправлено письмо с инструкциями.' 
+      });
+    } catch (error) {
+      logSecurityEvent('forgot_password_failed', { ip, email, error: error.message });
+      // Still return success to prevent enumeration
+      res.json({ 
+        success: true, 
+        message: 'Если аккаунт с таким email существует, на него будет отправлено письмо с инструкциями.' 
+      });
+    }
+  });
+
+  app.post('/v1/auth/reset-password', async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!takeAuthAttempt(req)) {
+      logSecurityEvent('reset_password_rate_limited', { ip });
+      return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
+    }
+
+    const { token, newPassword } = req.body || {};
+    if (typeof token !== 'string' || typeof newPassword !== 'string') {
+      return fail(res, 400, 'Укажите токен и новый пароль.');
+    }
+
+    try {
+      await identity.resetPassword({ token, newPassword });
+      logSecurityEvent('password_reset_success', { ip });
+      res.json({ success: true, message: 'Пароль успешно изменён.' });
+    } catch (error) {
+      logSecurityEvent('password_reset_failed', { ip, error: error.message });
+      fail(res, error.status || 400, error.message || 'Не удалось сбросить пароль.');
     }
   });
   async function presentUser(user) {

@@ -507,6 +507,195 @@ export function createNimbusIdentity(pool) {
 
     async retainReservation(reservationId) {
       return settleReservation({ reservationId, mode: 'unknown' });
+    },
+
+    // Email verification
+    async createEmailVerificationToken(userId) {
+      const token = randomBytes(32).toString('base64url');
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+      
+      await pool.query(
+        `INSERT INTO nimbus_email_verification_tokens (user_id, token_hash, expires_at)
+         VALUES ($1, $2, $3)`,
+        [userId, digest(token), expiresAt]
+      );
+      
+      return { token, expiresAt: expiresAt.toISOString() };
+    },
+
+    async verifyEmail(token) {
+      if (typeof token !== 'string' || token.length < 30 || token.length > 200) {
+        throw Object.assign(new Error('Некорректный токен верификации.'), { status: 400 });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        
+        const result = await client.query(
+          `SELECT vt.*, u.email FROM nimbus_email_verification_tokens vt
+           JOIN nimbus_users u ON u.id = vt.user_id
+           WHERE vt.token_hash = $1 AND vt.used_at IS NULL AND vt.expires_at > now()
+           FOR UPDATE OF vt`,
+          [digest(token)]
+        );
+
+        if (!result.rowCount) {
+          await client.query('ROLLBACK');
+          throw Object.assign(new Error('Токен верификации недействителен или истёк.'), { status: 400 });
+        }
+
+        const verification = result.rows[0];
+        
+        await client.query(
+          `UPDATE nimbus_email_verification_tokens SET used_at = now() WHERE id = $1`,
+          [verification.id]
+        );
+
+        await client.query(
+          `UPDATE nimbus_users SET email_verified = true WHERE id = $1`,
+          [verification.user_id]
+        );
+
+        await client.query('COMMIT');
+        
+        return { success: true, email: verification.email };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve original error */ }
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async resendVerificationEmail(userId) {
+      const user = await pool.query(
+        'SELECT email, email_verified FROM nimbus_users WHERE id = $1 AND disabled_at IS NULL',
+        [userId]
+      );
+
+      if (!user.rowCount) {
+        throw Object.assign(new Error('Пользователь не найден.'), { status: 404 });
+      }
+
+      if (user.rows[0].email_verified) {
+        throw Object.assign(new Error('Email уже подтверждён.'), { status: 400 });
+      }
+
+      // Check rate limit: max 3 verification emails per hour
+      const recentTokens = await pool.query(
+        `SELECT COUNT(*) as count FROM nimbus_email_verification_tokens
+         WHERE user_id = $1 AND created_at > now() - interval '1 hour'`,
+        [userId]
+      );
+
+      if (Number(recentTokens.rows[0]?.count || 0) >= 3) {
+        throw Object.assign(
+          new Error('Слишком много попыток. Попробуйте позже.'),
+          { status: 429 }
+        );
+      }
+
+      return this.createEmailVerificationToken(userId);
+    },
+
+    // Password reset
+    async createPasswordResetToken(email) {
+      const normalized = normalizeEmail(email);
+      const user = await pool.query(
+        'SELECT id FROM nimbus_users WHERE email = $1 AND disabled_at IS NULL',
+        [normalized]
+      );
+
+      // Always return success to prevent email enumeration
+      if (!user.rowCount) {
+        return { success: true, emailSent: false };
+      }
+
+      const userId = user.rows[0].id;
+
+      // Check rate limit: max 3 reset requests per hour
+      const recentTokens = await pool.query(
+        `SELECT COUNT(*) as count FROM nimbus_password_reset_tokens
+         WHERE user_id = $1 AND created_at > now() - interval '1 hour'`,
+        [userId]
+      );
+
+      if (Number(recentTokens.rows[0]?.count || 0) >= 3) {
+        return { success: true, emailSent: false, rateLimited: true };
+      }
+
+      const token = randomBytes(32).toString('base64url');
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+
+      await pool.query(
+        `INSERT INTO nimbus_password_reset_tokens (user_id, token_hash, expires_at)
+         VALUES ($1, $2, $3)`,
+        [userId, digest(token), expiresAt]
+      );
+
+      return { success: true, emailSent: true, token, userId, expiresAt: expiresAt.toISOString() };
+    },
+
+    async resetPassword({ token, newPassword }) {
+      if (typeof token !== 'string' || token.length < 30 || token.length > 200) {
+        throw Object.assign(new Error('Некорректный токен восстановления.'), { status: 400 });
+      }
+
+      const hash = await passwordHash(newPassword);
+      const client = await pool.connect();
+
+      try {
+        await client.query('BEGIN');
+
+        const result = await client.query(
+          `SELECT rt.*, u.id as user_id FROM nimbus_password_reset_tokens rt
+           JOIN nimbus_users u ON u.id = rt.user_id
+           WHERE rt.token_hash = $1 AND rt.used_at IS NULL AND rt.expires_at > now()
+           FOR UPDATE OF rt`,
+          [digest(token)]
+        );
+
+        if (!result.rowCount) {
+          await client.query('ROLLBACK');
+          throw Object.assign(new Error('Токен восстановления недействителен или истёк.'), { status: 400 });
+        }
+
+        const reset = result.rows[0];
+
+        await client.query(
+          `UPDATE nimbus_password_reset_tokens SET used_at = now() WHERE id = $1`,
+          [reset.id]
+        );
+
+        await client.query(
+          `UPDATE nimbus_users SET password_hash = $2 WHERE id = $1`,
+          [reset.user_id, hash]
+        );
+
+        // Invalidate all existing sessions for security
+        await client.query(
+          `DELETE FROM nimbus_sessions WHERE user_id = $1`,
+          [reset.user_id]
+        );
+
+        await client.query('COMMIT');
+
+        return { success: true };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve original error */ }
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async isEmailVerified(userId) {
+      const result = await pool.query(
+        'SELECT email_verified FROM nimbus_users WHERE id = $1',
+        [userId]
+      );
+      return result.rows[0]?.email_verified || false;
     }
   });
 }
