@@ -8,7 +8,7 @@ import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
 
-const CURRENT_VERSION = '0.8.0';
+const CURRENT_VERSION = '0.8.1';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));

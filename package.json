@@ -1,6 +1,6 @@
 {
   "name": "claude-remote-console",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "productName": "Nimbus Console",
   "main": "desktop/main.cjs",
   "private": true,
