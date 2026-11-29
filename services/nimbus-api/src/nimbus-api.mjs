@@ -69,17 +69,30 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   app.use(express.json({ limit: '4mb', strict: true }));
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
   const fail = (res, status, message) => res.status(status).json({ error: message });
+
+  // Security event logging
+  const logSecurityEvent = (event, details = {}) => {
+    const timestamp = new Date().toISOString();
+    console.log(`[SECURITY] ${timestamp} - ${event}:`, JSON.stringify(details));
+  };
+
   const auth = async (req, res, next) => {
     try {
       req.accessToken = bearer(req);
       req.user = await identity.authenticate(req.accessToken);
       if (!req.user) return fail(res, 401, 'Войдите в Nimbus заново.');
       next();
-    } catch { fail(res, 503, 'Служба аккаунтов Nimbus временно недоступна.'); }
+    } catch (error) {
+      console.error('Auth middleware error:', error);
+      fail(res, 401, 'Войдите в Nimbus заново.');
+    }
   };
   const ownerOnly = (req, res, next) => req.user?.role === 'owner' ? next() : fail(res, 403, 'Эта функция доступна владельцу Nimbus.');
   const takeAuthAttempt = req => {
@@ -155,19 +168,37 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   });
   app.post('/v1/auth/login', async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!takeAuthAttempt(req)) return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
+    if (!takeAuthAttempt(req)) {
+      logSecurityEvent('login_rate_limited', { ip, email: req.body?.email });
+      return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
+    }
     try {
       const result = await identity.login(req.body?.email, req.body?.password);
       loginAttempts.delete(ip);
+      logSecurityEvent('login_success', { ip, email: req.body?.email, userId: result.user?.id });
       res.json({ ...result, user: await presentUser(result.user) });
     }
-    catch (error) { fail(res, error.status || 401, error.status ? error.message : 'Неверный email или пароль.'); }
+    catch (error) {
+      logSecurityEvent('login_failed', { ip, email: req.body?.email, reason: error.message });
+      fail(res, error.status || 401, error.status ? error.message : 'Неверный email или пароль.');
+    }
   });
   app.post('/v1/auth/register', async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!takeAuthAttempt(req)) return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
-    try { const result = await identity.register(req.body || {}); loginAttempts.delete(ip); res.status(201).json(result); }
-    catch (error) { fail(res, error.status || 400, error.message || 'Не удалось создать аккаунт.'); }
+    if (!takeAuthAttempt(req)) {
+      logSecurityEvent('register_rate_limited', { ip, email: req.body?.email });
+      return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
+    }
+    try {
+      const result = await identity.register(req.body || {});
+      loginAttempts.delete(ip);
+      logSecurityEvent('register_success', { ip, email: req.body?.email });
+      res.status(201).json(result);
+    }
+    catch (error) {
+      logSecurityEvent('register_failed', { ip, email: req.body?.email, reason: error.message });
+      fail(res, error.status || 400, error.message || 'Не удалось создать аккаунт.');
+    }
   });
   async function presentUser(user) {
     if (user?.role !== 'owner') return user;
@@ -237,6 +268,11 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     try {
       const user = await identity.addBalance({ userId: req.params.userId, actorUserId: req.user.id, amountKopecks: req.body?.amountKopecks });
       if (!user) return fail(res, 404, 'Аккаунт не найден.');
+      logSecurityEvent('balance_added', {
+        targetUserId: req.params.userId,
+        actorUserId: req.user.id,
+        amountKopecks: req.body?.amountKopecks
+      });
       res.json({ user });
     } catch (error) { fail(res, 400, error.message || 'Не удалось пополнить баланс.'); }
   });
@@ -600,6 +636,9 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
 
   app.post('/v1/images/generations', auth, async (req, res) => {
     const modelId = typeof req.body?.model === 'string' ? req.body.model : '';
+    if (!/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(modelId) || modelId.length > 120) {
+      return fail(res, 400, 'Некорректный ID модели.');
+    }
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
     if (!modelId || !prompt || prompt.length > 8000) return fail(res, 400, 'Укажите модель и описание изображения (до 8 000 символов).');
     let models;
@@ -670,6 +709,9 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   app.post('/v1/messages', auth, async (req, res) => {
     const body = req.body;
     if (!body || typeof body.model !== 'string' || !Array.isArray(body.messages)) return fail(res, 400, 'Некорректный запрос модели.');
+    if (!/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(body.model) || body.model.length > 120) {
+      return fail(res, 400, 'Некорректный ID модели.');
+    }
     let models;
     try { models = await fetchModels(); } catch { return fail(res, 502, 'Не удалось проверить доступные модели.'); }
     const model = models.find(item => item.id === body.model);
