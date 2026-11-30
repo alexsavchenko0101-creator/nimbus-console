@@ -8,7 +8,7 @@ import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
 
-const CURRENT_VERSION = '0.8.3';
+const CURRENT_VERSION = '0.8.4';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -1238,14 +1238,16 @@ function App() {
     setUpdateChecking(true);
     setUpdateCheckError('');
     try {
-      // Try GitHub releases first
-      const githubResponse = await fetch('https://api.github.com/repos/alexsavchenko0101-creator/nimbus-console/releases/latest', {
-        headers: { 'Accept': 'application/vnd.github.v3+json' }
-      });
-
-      if (githubResponse.ok) {
+      let githubError = null;
+      try {
+        const githubResponse = await fetch('https://api.github.com/repos/alexsavchenko0101-creator/nimbus-console/releases/latest', {
+          headers: { 'Accept': 'application/vnd.github.v3+json' },
+          signal: AbortSignal.timeout(8_000)
+        });
+        if (!githubResponse.ok) throw new Error(`GitHub ответил с кодом ${githubResponse.status}.`);
         const release = await githubResponse.json();
-        const version = release.tag_name.replace(/^v/, '');
+        if (typeof release?.tag_name !== 'string') throw new Error('GitHub вернул некорректную версию.');
+        const version = release.tag_name.replace(/^v/i, '');
 
         // Find the correct asset for current platform
         const platform = window.nimbusDesktop?.platform || 'mac';
@@ -1256,7 +1258,7 @@ function App() {
           ? (arch === 'arm64' ? /arm64\.dmg$/ : /x64\.dmg$/)
           : (arch === 'arm64' ? /arm64\.AppImage$/ : /x64\.AppImage$/);
 
-        const asset = release.assets.find(a => assetPattern.test(a.name));
+        const asset = (Array.isArray(release.assets) ? release.assets : []).find(a => assetPattern.test(a.name));
         if (asset) downloadUrl = asset.browser_download_url;
 
         // Parse release notes (markdown) into changelog array
@@ -1280,25 +1282,30 @@ function App() {
         });
         setUpdateAvailable(compareVersions(version, CURRENT_VERSION) > 0);
         return;
+      } catch (error) {
+        githubError = error;
+        console.warn('GitHub update check failed; trying Nimbus API:', error);
       }
 
-      // Fallback to Nimbus API if GitHub fails
-      const versionInfo = await api('/api/gateway/app-version');
-      let downloadUrl = versionInfo.downloadUrl;
+      try {
+        const versionInfo = await api('/api/gateway/app-version');
+        if (typeof versionInfo?.version !== 'string') throw new Error('Nimbus API вернул некорректную версию.');
+        let downloadUrl = versionInfo.downloadUrl;
 
-      if (versionInfo.downloads) {
-        const platform = window.nimbusDesktop?.platform || 'mac';
-        const arch = window.nimbusDesktop?.arch || 'arm64';
-        if (versionInfo.downloads[platform]?.[arch]) {
-          downloadUrl = versionInfo.downloads[platform][arch];
+        if (versionInfo.downloads) {
+          const platform = window.nimbusDesktop?.platform || 'mac';
+          const arch = window.nimbusDesktop?.arch || 'arm64';
+          if (versionInfo.downloads[platform]?.[arch]) {
+            downloadUrl = versionInfo.downloads[platform][arch];
+          }
         }
-      }
 
-      setLatestVersion({ ...versionInfo, downloadUrl, source: 'nimbus' });
-      setUpdateAvailable(compareVersions(versionInfo.version, CURRENT_VERSION) > 0);
-    } catch (error) {
-      console.error('Update check failed:', error);
-      setUpdateCheckError('Не удалось проверить обновления.');
+        setLatestVersion({ ...versionInfo, downloadUrl, source: 'nimbus' });
+        setUpdateAvailable(compareVersions(versionInfo.version, CURRENT_VERSION) > 0);
+      } catch (error) {
+        console.error('Both update sources failed:', { githubError, nimbusError: error });
+        setUpdateCheckError('Не удалось проверить обновления. Нажмите «Проверить обновления» ещё раз.');
+      }
     } finally {
       setUpdateChecking(false);
     }
@@ -2108,7 +2115,7 @@ function App() {
         <button className="rail-nav-button" aria-label="Серверы" title="Серверы" onClick={() => document.getElementById('servers-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="server" size={19}/></button>
       </div>
       <div className="rail-bottom-group">
-        {(updateChecking || updateAvailable) && <div className="update-menu-wrap rail-update-wrap" ref={updateMenuRef}>
+        <div className="update-menu-wrap rail-update-wrap" ref={updateMenuRef}>
           <button
             className={`rail-update-button ${updateAvailable ? 'update-menu-available' : ''} ${updateChecking ? 'update-menu-checking' : ''}`}
             onClick={event => {
@@ -2117,7 +2124,7 @@ function App() {
                 setUpdateMenuOpen(prev => !prev);
               }
             }}
-            title={updateChecking ? 'Проверка обновлений...' : updateAvailable ? `Доступна версия ${latestVersion?.version}` : 'Проверить обновления'}
+            title={updateChecking ? 'Проверка обновлений...' : updateAvailable ? `Доступна версия ${latestVersion?.version}` : updateCheckError ? 'Проверить обновления повторно' : 'Проверить обновления'}
             aria-label="Обновления приложения"
             aria-expanded={updateMenuOpen}
             disabled={updateChecking}>
@@ -2130,11 +2137,11 @@ function App() {
           </button>
           {updateMenuOpen && <div className="update-menu rail-update-menu" role="menu">
             <div className="update-menu-heading">
-              <strong>Nimbus {latestVersion?.version}</strong>
-              <small>Доступна новая версия</small>
+              <strong>{latestVersion?.version ? `Nimbus ${latestVersion.version}` : 'Обновления Nimbus'}</strong>
+              <small>{updateChecking ? 'Проверяем версии…' : updateAvailable ? 'Доступна новая версия' : updateCheckError ? 'Проверка не удалась' : latestVersion ? 'Установлена последняя версия' : 'Проверим доступность новой версии'}</small>
             </div>
             {updateCheckError && <p className="update-menu-error" role="status">{updateCheckError}</p>}
-            {latestVersion?.downloadUrl && <button role="menuitem" onClick={() => {
+            {updateAvailable && latestVersion?.downloadUrl && <button role="menuitem" onClick={() => {
               if (window.nimbusDesktop?.openExternal) {
                 window.nimbusDesktop.openExternal(latestVersion.downloadUrl);
               } else {
@@ -2144,14 +2151,12 @@ function App() {
             }}>
               <Icon name="download" size={15}/>Скачать обновление
             </button>}
-            <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}>
-              <Icon name="spark" size={15}/>Что нового
-            </button>
+            {updateAvailable && latestVersion && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}><Icon name="spark" size={15}/>Что нового</button>}
             <button role="menuitem" disabled={updateChecking} onClick={() => { void checkForUpdates(); }}>
               <Icon name="refresh" size={15}/>{updateChecking ? 'Проверяем…' : 'Проверить обновления'}
             </button>
           </div>}
-        </div>}
+        </div>
         <button className="rail-nav-button rail-bottom-button rail-user-button" aria-label="Аккаунт и настройки" title="Аккаунт и настройки" onClick={() => setAccountModal(true)}>{account.email?.slice(0, 1).toUpperCase() || 'N'}</button>
       </div>
     </nav>
