@@ -280,10 +280,74 @@ Events:
 
 Подождите 1 час или используйте другой IP/аккаунт.
 
-## Следующие шаги (P002, P003)
+## Защищенные Endpoints (P002)
+
+### Требование email-верификации
+
+После выполнения P002 большинство функциональных endpoints API требуют подтверждённого email:
+
+#### Endpoints с обязательной верификацией
+
+- **Models**: `GET /v1/models`, `GET /v1/images/models`
+- **Chat storage**: `GET/POST/PUT/DELETE /v1/chats`
+- **AI requests**: `POST /v1/messages`, `POST /v1/images/generations`
+- **Background jobs**: все endpoints `/v1/background-jobs/*`
+
+#### Исключения
+
+- **Owner** обходит требование верификации для всех endpoints
+- **Публичные endpoints** (регистрация, логин, верификация) доступны без ограничений
+- **Admin endpoints** (payments, invitations) требуют только роль owner
+
+#### Поведение при неподтверждённом email
+
+**Request:**
+```bash
+curl -H "Authorization: Bearer <unverified-token>" \
+     https://api.nimbus.dev/v1/models
+```
+
+**Response:**
+```json
+HTTP/1.1 403 Forbidden
+{
+  "error": "Подтвердите email для использования этой функции. Проверьте почту или запросите новое письмо."
+}
+```
+
+**Security log:**
+```
+[SECURITY] 2024-01-01T12:00:00.000Z - email_verification_required: 
+  {"userId":"...", "email":"user@example.com"}
+```
+
+### Реализация
+
+Middleware `requireEmailVerified` проверяет:
+1. Роль пользователя (owner пропускается)
+2. Флаг `emailVerified` в объекте `req.user`
+3. При блокировке логирует security event
+
+```javascript
+const requireEmailVerified = (req, res, next) => {
+  if (req.user?.role === 'owner') return next();
+  
+  if (!req.user?.emailVerified) {
+    logSecurityEvent('email_verification_required', { 
+      userId: req.user?.id, 
+      email: req.user?.email 
+    });
+    return fail(res, 403, 'Подтвердите email...');
+  }
+  
+  next();
+};
+```
+
+## Следующие шаги (P003)
 
 - [x] P001: Email-сервис интеграция
-- [ ] P002: Обязательная email-верификация при регистрации
+- [x] P002: Обязательная email-верификация при регистрации
 - [ ] P003: UI для восстановления пароля в desktop клиенте
 
 ## Провайдеры
