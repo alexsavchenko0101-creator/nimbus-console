@@ -55,34 +55,6 @@ function modelCatalogMetadata(item) {
 }
 
 function appVersionInfo() {
-  const version = '0.8.3';
-  const githubRelease = `https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v${version}`;
-  const publicHost = String(process.env.NIMBUS_PUBLIC_HOST || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
-  const serverRelease = publicHost ? `https://${publicHost}/releases` : githubRelease;
-  const arm64Download = `${serverRelease}/Nimbus-Console-${version}-arm64.dmg`;
-  return {
-    version,
-    releaseDate: '2026-11-29',
-    changelog: [
-      'Длинные ответы автоматически продолжаются в том же чате',
-      'Старая история автоматически сжимается в краткий контекст',
-      'Полная видимая переписка сохраняется'
-    ],
-    downloads: {
-      mac: {
-        arm64: arm64Download,
-        x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.dmg'
-      },
-      linux: {
-        x64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-x64.AppImage',
-        arm64: 'https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v0.8.2/Nimbus-Console-0.8.2-arm64.AppImage'
-      }
-    },
-    downloadUrl: arm64Download
-  };
-}
-
-function appVersionInfo() {
   const version = '0.8.4';
   const githubRelease = `https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v${version}`;
   const publicHost = String(process.env.NIMBUS_PUBLIC_HOST || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
