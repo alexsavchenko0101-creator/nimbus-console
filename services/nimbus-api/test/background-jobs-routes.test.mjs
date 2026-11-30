@@ -36,7 +36,7 @@ test('authenticated background-job API queues a bounded snapshot, lists it, and 
     async connect() { throw new Error('Worker was not started in this route test.'); }
   };
   const identity = {
-    authenticate: async token => token === 'test-session-token' ? { id: 'test-user', email: 'test@example.com' } : null,
+    authenticate: async token => token === 'test-session-token' ? { id: 'test-user', email: 'test@example.com', emailVerified: true } : null,
     reserveModelRequest: async () => ({ allowed: true })
   };
   const app = createNimbusApi({ identity, pool, apinetKey: 'test-secret', apinetOrigin: 'https://apinet.test', modelRates: { 'anthropic/claude-sonnet-test': { inputKopecksPerMillion: 1, outputKopecksPerMillion: 1 } } });

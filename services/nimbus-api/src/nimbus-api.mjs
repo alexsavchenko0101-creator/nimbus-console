@@ -124,6 +124,20 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       fail(res, 401, 'Войдите в Nimbus заново.');
     }
   };
+  
+  const requireEmailVerified = (req, res, next) => {
+    // Owner bypasses email verification requirement
+    if (req.user?.role === 'owner') return next();
+    
+    // Check if member has verified email
+    if (!req.user?.emailVerified) {
+      logSecurityEvent('email_verification_required', { userId: req.user?.id, email: req.user?.email });
+      return fail(res, 403, 'Подтвердите email для использования этой функции. Проверьте почту или запросите новое письмо.');
+    }
+    
+    next();
+  };
+  
   const ownerOnly = (req, res, next) => req.user?.role === 'owner' ? next() : fail(res, 403, 'Эта функция доступна владельцу Nimbus.');
   const takeAuthAttempt = req => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
@@ -400,7 +414,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   });
 
   // Chat storage endpoints
-  app.get('/v1/chats', auth, async (req, res) => {
+  app.get('/v1/chats', auth, requireEmailVerified, async (req, res) => {
     if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
     try {
       const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : null;
@@ -431,7 +445,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.post('/v1/chats', auth, async (req, res) => {
+  app.post('/v1/chats', auth, requireEmailVerified, async (req, res) => {
     if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
     try {
       const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : null;
@@ -468,7 +482,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.put('/v1/chats/:id', auth, async (req, res) => {
+  app.put('/v1/chats/:id', auth, requireEmailVerified, async (req, res) => {
     if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
     if (!/^[a-f0-9-]{36}$/i.test(req.params.id)) return fail(res, 400, 'Некорректный ID чата.');
 
@@ -533,7 +547,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.delete('/v1/chats/:id', auth, async (req, res) => {
+  app.delete('/v1/chats/:id', auth, requireEmailVerified, async (req, res) => {
     if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
     if (!/^[a-f0-9-]{36}$/i.test(req.params.id)) return fail(res, 400, 'Некорректный ID чата.');
 
@@ -724,7 +738,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     return modelCache.models;
   }
 
-  app.get('/v1/models', auth, async (req, res) => {
+  app.get('/v1/models', auth, requireEmailVerified, async (req, res) => {
     try {
       const models = await fetchModels();
       const userModels = models.map(model => applyUserMarkup(model, req.user));
@@ -733,7 +747,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     catch { fail(res, 502, 'Не удалось загрузить каталог моделей.'); }
   });
 
-  app.get('/v1/images/models', auth, async (req, res) => {
+  app.get('/v1/images/models', auth, requireEmailVerified, async (req, res) => {
     try {
       const models = await fetchModels();
       const imageModels = models.filter(item => item.imageEnabled);
@@ -747,7 +761,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   app.locals.startBackgroundWorker = () => backgroundJobs?.start();
   app.locals.stopBackgroundWorker = () => backgroundJobs?.stop();
 
-  app.post('/v1/background-jobs', auth, async (req, res) => {
+  app.post('/v1/background-jobs', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     try {
       const job = await backgroundJobs.create({ ...req.body, userId: req.user.id });
@@ -755,13 +769,13 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     } catch (error) { fail(res, error.status || 400, error.message || 'Не удалось поставить фоновую задачу в очередь.'); }
   });
 
-  app.get('/v1/background-jobs', auth, async (req, res) => {
+  app.get('/v1/background-jobs', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     try { res.json({ jobs: await backgroundJobs.list({ userId: req.user.id, limit: req.query.limit }) }); }
     catch { fail(res, 503, 'Не удалось загрузить фоновые задачи.'); }
   });
 
-  app.get('/v1/background-jobs/:jobId', auth, async (req, res) => {
+  app.get('/v1/background-jobs/:jobId', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     if (!/^[a-f0-9-]{36}$/i.test(req.params.jobId)) return fail(res, 400, 'Некорректный идентификатор задачи.');
     try {
@@ -771,7 +785,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     } catch { fail(res, 503, 'Не удалось загрузить результат фоновой задачи.'); }
   });
 
-  app.post('/v1/background-jobs/:jobId/cancel', auth, async (req, res) => {
+  app.post('/v1/background-jobs/:jobId/cancel', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     if (!/^[a-f0-9-]{36}$/i.test(req.params.jobId)) return fail(res, 400, 'Некорректный идентификатор задачи.');
     try {
@@ -781,7 +795,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     } catch { fail(res, 503, 'Не удалось остановить фоновую задачу.'); }
   });
 
-  app.get('/v1/background-jobs/worker/stats', auth, async (_req, res) => {
+  app.get('/v1/background-jobs/worker/stats', auth, requireEmailVerified, async (_req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     try {
       const stats = await backgroundJobs.getWorkerStats();
@@ -792,7 +806,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.get('/v1/background-jobs/stats', auth, async (_req, res) => {
+  app.get('/v1/background-jobs/stats', auth, requireEmailVerified, async (_req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     try {
       const stats = await backgroundJobs.getJobStats();
@@ -803,7 +817,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.get('/v1/background-jobs/:jobId/events', auth, async (req, res) => {
+  app.get('/v1/background-jobs/:jobId/events', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     if (!/^[a-f0-9-]{36}$/i.test(req.params.jobId)) return fail(res, 400, 'Некорректный идентификатор задачи.');
     try {
@@ -816,7 +830,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.post('/v1/background-jobs/cleanup', auth, async (req, res) => {
+  app.post('/v1/background-jobs/cleanup', auth, requireEmailVerified, async (req, res) => {
     if (!backgroundJobs) return fail(res, 503, 'Фоновые задачи на этом сервере не настроены.');
     if (req.user.role !== 'owner') return fail(res, 403, 'Только владелец может очищать старые задачи.');
     try {
@@ -828,7 +842,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
-  app.post('/v1/images/generations', auth, async (req, res) => {
+  app.post('/v1/images/generations', auth, requireEmailVerified, async (req, res) => {
     const modelId = typeof req.body?.model === 'string' ? req.body.model : '';
     if (!/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(modelId) || modelId.length > 120) {
       return fail(res, 400, 'Некорректный ID модели.');
@@ -901,7 +915,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     res.json({ data: images, model: model.id, chargedKopecks: model.imageKopecksPerImage * images.length });
   });
 
-  app.post('/v1/messages', auth, async (req, res) => {
+  app.post('/v1/messages', auth, requireEmailVerified, async (req, res) => {
     const body = req.body;
     if (!body || typeof body.model !== 'string' || !Array.isArray(body.messages)) return fail(res, 400, 'Некорректный запрос модели.');
     if (!/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(body.model) || body.model.length > 120) {

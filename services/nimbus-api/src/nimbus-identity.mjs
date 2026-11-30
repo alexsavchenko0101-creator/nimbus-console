@@ -11,6 +11,7 @@ function cleanUser(row, balanceKopecks = 0) {
     id: row.id,
     email: row.email,
     role: row.role,
+    emailVerified: row.email_verified || false,
     createdAt: new Date(row.created_at).toISOString(),
     balance: { currency: 'RUB', amountKopecks: Number(balanceKopecks) }
   };
