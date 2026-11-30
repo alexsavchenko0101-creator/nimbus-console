@@ -145,7 +145,7 @@ function runTool(workspace, name, input) {
   throw new Error('Этот инструмент недоступен в фоновой задаче.');
 }
 
-export function createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOrigin, listModels, getApinetOwnerBalance = null, ownerApinetBalanceCheck = false }) {
+export function createNimbusBackgroundJobs({ pool, identity, payments, apinetKey, apinetOrigin, listModels, getApinetOwnerBalance = null, ownerApinetBalanceCheck = false }) {
   if (!pool?.connect || !identity?.reserveModelRequest || typeof listModels !== 'function') throw new TypeError('Background jobs require the Nimbus database, identity service, and model catalog.');
   let stopped = false;
   let activeController = null;
@@ -536,6 +536,84 @@ export function createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOr
     }
   }
 
+  async function checkPendingPayments() {
+    if (!payments || !payments.enabled) return;
+
+    try {
+      // Get pending payments that need status check (not checked in last 30 seconds, not expired)
+      const result = await pool.query(
+        `SELECT payment_id, order_id, user_id, amount_kopecks, created_at, expires_at
+         FROM nimbus_payments
+         WHERE status = 'pending'
+         AND expires_at > now()
+         AND (last_status_check_at IS NULL OR last_status_check_at < now() - interval '30 seconds')
+         ORDER BY created_at ASC
+         LIMIT 50`
+      );
+
+      for (const payment of result.rows) {
+        try {
+          const statusResult = await payments.checkPaymentStatus(payment.payment_id);
+
+          // Update last_status_check_at
+          await pool.query(
+            `UPDATE nimbus_payments SET last_status_check_at = now() WHERE payment_id = $1`,
+            [payment.payment_id]
+          );
+
+          if (!statusResult.success) {
+            console.warn(`[Payments] Failed to check payment status: ${payment.payment_id}`, statusResult.error);
+            continue;
+          }
+
+          // Handle status changes
+          if (statusResult.status === 'completed') {
+            console.log(`[Payments] Payment completed: ${payment.payment_id} (${payment.order_id})`);
+            await identity.completePayment({
+              orderId: payment.order_id,
+              userId: payment.user_id,
+              amountKopecks: payment.amount_kopecks,
+              webhookReceived: false
+            });
+          } else if (statusResult.status === 'failed') {
+            console.log(`[Payments] Payment failed: ${payment.payment_id} (${payment.order_id})`);
+            await identity.failPayment({
+              orderId: payment.order_id,
+              errorMessage: statusResult.errorMessage || 'Платёж не выполнен',
+              webhookReceived: false
+            });
+          } else if (statusResult.status === 'cancelled') {
+            console.log(`[Payments] Payment cancelled: ${payment.payment_id} (${payment.order_id})`);
+            await identity.cancelPayment({
+              orderId: payment.order_id,
+              errorMessage: statusResult.errorMessage || 'Платёж отменён'
+            });
+          } else if (statusResult.status === 'expired') {
+            console.log(`[Payments] Payment expired: ${payment.payment_id} (${payment.order_id})`);
+            await identity.expirePayment({
+              orderId: payment.order_id
+            });
+          }
+        } catch (error) {
+          console.error(`[Payments] Error processing payment ${payment.payment_id}:`, error.message);
+        }
+      }
+
+      // Expire payments that are past their expiry time
+      const expiredResult = await pool.query(
+        `UPDATE nimbus_payments SET status = 'expired', failed_at = now()
+         WHERE status = 'pending' AND expires_at <= now()
+         RETURNING payment_id, order_id`
+      );
+
+      if (expiredResult.rowCount > 0) {
+        console.log(`[Payments] Expired ${expiredResult.rowCount} payment(s)`);
+      }
+    } catch (error) {
+      console.error('[Payments] Payment check error:', error.message);
+    }
+  }
+
   async function start() {
     await pool.query(
       `UPDATE nimbus_background_jobs SET status = 'failed', progress = 'VPS перезапустился во время выполнения', error_message = 'Работу прервал перезапуск VPS. Запустите задачу ещё раз.', finished_at = now(), worker_id = NULL, updated_at = now() WHERE status = 'running'`
@@ -573,8 +651,19 @@ export function createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOr
       }
     }, 30_000);
 
+    // Start monitoring pending payments
+    const paymentMonitor = setInterval(async () => {
+      await checkPendingPayments();
+    }, 30_000);
+
+    // Initial check
+    await checkPendingPayments();
+
     workerPromise = workerLoop();
-    workerPromise.finally(() => clearInterval(staleJobMonitor));
+    workerPromise.finally(() => {
+      clearInterval(staleJobMonitor);
+      clearInterval(paymentMonitor);
+    });
   }
 
   async function stop() {

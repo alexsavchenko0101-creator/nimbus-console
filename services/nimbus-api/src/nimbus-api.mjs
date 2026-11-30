@@ -431,6 +431,18 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     try { res.json({ invitations: await identity.listInvites() }); }
     catch { fail(res, 503, 'Не удалось получить приглашения.'); }
   });
+  app.delete('/v1/admin/invitations/:inviteId', auth, ownerOnly, async (req, res) => {
+    if (!/^[a-f0-9-]{36}$/i.test(req.params.inviteId)) return fail(res, 400, 'Некорректный ID приглашения.');
+    try {
+      const success = await identity.revokeInvite(req.params.inviteId);
+      if (!success) return fail(res, 404, 'Приглашение не найдено или уже использовано.');
+      logSecurityEvent('invite_revoked', { inviteId: req.params.inviteId, actorUserId: req.user.id });
+      res.status(204).end();
+    } catch (error) {
+      console.error('Failed to revoke invite:', error);
+      fail(res, 500, 'Не удалось отозвать приглашение.');
+    }
+  });
   app.get('/v1/admin/users', auth, ownerOnly, async (_req, res) => {
     try {
       const users = await identity.listUsers();
@@ -701,33 +713,127 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   // Webhook from Cashera for payment notifications
   app.post('/v1/webhooks/cashera', express.raw({ type: 'application/json' }), async (req, res) => {
     if (!payments?.enabled) return res.status(503).end();
+    
+    const retryCount = req.get('X-Retry-Count') || req.get('X-Cashera-Retry-Count') || '0';
+    const webhookId = req.get('X-Webhook-Id') || req.get('X-Cashera-Webhook-Id') || 'unknown';
+    
     try {
       const body = JSON.parse(req.body.toString());
       const signature = req.get('X-Cashera-Signature');
+      
+      console.log(`[Cashera Webhook] Received: event=${body.event}, status=${body.status}, order=${body.order_id}, retry=${retryCount}, id=${webhookId}`);
+      
       if (!payments.verifyWebhook(body, signature)) {
-        console.error('Invalid Cashera webhook signature');
+        console.error(`[Cashera Webhook] Invalid signature: order=${body.order_id}, id=${webhookId}`);
         return res.status(403).json({ error: 'Invalid signature' });
       }
+      
+      const orderId = body.order_id;
+      if (!orderId) {
+        console.error('[Cashera Webhook] Missing order_id in payload');
+        return res.status(400).json({ error: 'Missing order_id' });
+      }
+      
+      const dbPayment = await identity.getPaymentByOrderId(orderId);
+      if (!dbPayment) {
+        console.error(`[Cashera Webhook] Payment not found: order=${orderId}, id=${webhookId}`);
+        return res.status(404).json({ error: 'Payment not found' });
+      }
+      
+      // Handle payment.completed event
       if (body.event === 'payment.completed' && body.status === 'completed') {
-        const dbPayment = await identity.getPaymentByOrderId(body.order_id);
-        if (!dbPayment) {
-          console.error('Payment not found for order:', body.order_id);
-          return res.status(404).json({ error: 'Payment not found' });
-        }
         if (dbPayment.status === 'completed') {
+          console.log(`[Cashera Webhook] Already processed: order=${orderId}, id=${webhookId}`);
           return res.json({ received: true, already_processed: true });
         }
-        await identity.completePayment({
-          orderId: body.order_id,
+        
+        const result = await identity.completePayment({
+          orderId,
           userId: dbPayment.userId,
-          amountKopecks: dbPayment.amountKopecks
+          amountKopecks: dbPayment.amountKopecks,
+          webhookReceived: true
         });
-        console.log(`Payment completed: ${body.order_id}, user: ${dbPayment.userId}, amount: ${dbPayment.amountKopecks} kop`);
+        
+        if (result.alreadyProcessed) {
+          console.log(`[Cashera Webhook] Race condition detected, already completed: order=${orderId}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        console.log(`[Cashera Webhook] ✓ Payment completed: order=${orderId}, user=${dbPayment.userId}, amount=${dbPayment.amountKopecks} kop, payment=${result.paymentId}, retry=${retryCount}`);
+        return res.json({ received: true, processed: true });
       }
-      res.json({ received: true });
+      
+      // Handle payment.failed event
+      if (body.event === 'payment.failed' || (body.event === 'payment.completed' && body.status === 'failed')) {
+        if (['failed', 'cancelled', 'expired'].includes(dbPayment.status)) {
+          console.log(`[Cashera Webhook] Already in terminal state: order=${orderId}, status=${dbPayment.status}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        const errorMessage = body.error_message || body.reason || 'Payment failed';
+        const result = await identity.failPayment({
+          orderId,
+          errorMessage,
+          webhookReceived: true
+        });
+        
+        if (result.alreadyProcessed) {
+          console.log(`[Cashera Webhook] Race condition detected, already failed: order=${orderId}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        console.log(`[Cashera Webhook] ✗ Payment failed: order=${orderId}, user=${result.userId}, reason="${errorMessage}", retry=${retryCount}`);
+        return res.json({ received: true, processed: true });
+      }
+      
+      // Handle payment.cancelled event
+      if (body.event === 'payment.cancelled' || (body.event === 'payment.completed' && body.status === 'cancelled')) {
+        if (['failed', 'cancelled', 'expired'].includes(dbPayment.status)) {
+          console.log(`[Cashera Webhook] Already in terminal state: order=${orderId}, status=${dbPayment.status}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        const errorMessage = body.error_message || body.reason || 'Payment cancelled';
+        const result = await identity.cancelPayment({
+          orderId,
+          errorMessage
+        });
+        
+        if (result.alreadyProcessed) {
+          console.log(`[Cashera Webhook] Race condition detected, already cancelled: order=${orderId}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        console.log(`[Cashera Webhook] ⊗ Payment cancelled: order=${orderId}, user=${result.userId}, reason="${errorMessage}", retry=${retryCount}`);
+        return res.json({ received: true, processed: true });
+      }
+      
+      // Handle payment.expired event
+      if (body.event === 'payment.expired' || (body.event === 'payment.completed' && body.status === 'expired')) {
+        if (['failed', 'cancelled', 'expired'].includes(dbPayment.status)) {
+          console.log(`[Cashera Webhook] Already in terminal state: order=${orderId}, status=${dbPayment.status}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        const result = await identity.expirePayment({ orderId });
+        
+        if (result.alreadyProcessed) {
+          console.log(`[Cashera Webhook] Race condition detected, already expired: order=${orderId}, id=${webhookId}`);
+          return res.json({ received: true, already_processed: true });
+        }
+        
+        console.log(`[Cashera Webhook] ⧗ Payment expired: order=${orderId}, user=${result.userId}, retry=${retryCount}`);
+        return res.json({ received: true, processed: true });
+      }
+      
+      // Unknown event type
+      console.log(`[Cashera Webhook] Unknown or unhandled event: event=${body.event}, status=${body.status}, order=${orderId}, id=${webhookId}`);
+      res.json({ received: true, processed: false, reason: 'Unknown event type' });
+      
     } catch (error) {
-      console.error('Webhook error:', error);
-      res.status(500).json({ error: 'Internal error' });
+      console.error(`[Cashera Webhook] Error processing webhook: retry=${retryCount}, id=${webhookId}`, error);
+      // Return 500 to trigger retry by Cashera
+      res.status(500).json({ error: 'Internal error', retry_requested: true });
     }
   });
 
@@ -809,7 +915,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     catch { fail(res, 502, 'Не удалось загрузить модели изображений.'); }
   });
 
-  const backgroundJobs = pool ? createNimbusBackgroundJobs({ pool, identity, apinetKey, apinetOrigin, listModels: fetchModels, getApinetOwnerBalance, ownerApinetBalanceCheck }) : null;
+  const backgroundJobs = pool ? createNimbusBackgroundJobs({ pool, identity, payments, apinetKey, apinetOrigin, listModels: fetchModels, getApinetOwnerBalance, ownerApinetBalanceCheck }) : null;
   app.locals.startBackgroundWorker = () => backgroundJobs?.start();
   app.locals.stopBackgroundWorker = () => backgroundJobs?.stop();
 

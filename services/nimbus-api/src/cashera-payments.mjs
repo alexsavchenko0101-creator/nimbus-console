@@ -108,8 +108,51 @@ export function createCasheraPayments({ merchantId, apiKey, secretKey, webhookUr
       status: payment.status,
       paid: payment.status === 'completed',
       amountKopecks: Math.round(parseFloat(payment.amount) * 100),
-      userId: payment.user_id
+      userId: payment.user_id,
+      errorMessage: payment.error_message || payment.reason || null
     };
+  }
+
+  /**
+   * Check payment status and return normalized result
+   * Maps Cashera statuses to our internal statuses
+   */
+  async function checkPaymentStatus(paymentId) {
+    try {
+      const payment = await getPayment(paymentId);
+      
+      // Map Cashera status to our internal status
+      let normalizedStatus = payment.status;
+      if (payment.status === 'pending' || payment.status === 'created') {
+        normalizedStatus = 'pending';
+      } else if (payment.status === 'completed' || payment.status === 'paid') {
+        normalizedStatus = 'completed';
+      } else if (payment.status === 'failed' || payment.status === 'error') {
+        normalizedStatus = 'failed';
+      } else if (payment.status === 'cancelled' || payment.status === 'canceled') {
+        normalizedStatus = 'cancelled';
+      } else if (payment.status === 'expired') {
+        normalizedStatus = 'expired';
+      }
+      
+      return {
+        success: true,
+        paymentId: payment.paymentId,
+        orderId: payment.orderId,
+        status: normalizedStatus,
+        originalStatus: payment.status,
+        amountKopecks: payment.amountKopecks,
+        userId: payment.userId,
+        errorMessage: payment.errorMessage
+      };
+    } catch (error) {
+      console.error(`[Cashera] Failed to check payment status: paymentId=${paymentId}`, error);
+      return {
+        success: false,
+        paymentId,
+        error: error.message
+      };
+    }
   }
 
   /**
@@ -131,6 +174,7 @@ export function createCasheraPayments({ merchantId, apiKey, secretKey, webhookUr
   return {
     createSbpPayment,
     getPayment,
+    checkPaymentStatus,
     verifyWebhook,
     enabled: true
   };

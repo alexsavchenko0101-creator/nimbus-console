@@ -14,7 +14,7 @@ chmod 600 .env
 # Edit .env with a random database password, APINET key, owner credentials,
 # Caddy contact email, server IP, and reviewed model rates.
 docker compose up -d db
-for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql; do
+for migration in 002_identity_gateway.sql 003_cache_tokens.sql 004_payments.sql 005_background_jobs.sql 006_background_job_project_scope.sql 007_apinet_owner_balance.sql 008_model_rates.sql 009_model_rate_cache_tiers.sql 010_chats.sql 011_background_jobs_enhancements.sql 012_email_verification.sql 013_session_security.sql 014_improve_payments.sql; do
   docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "migrations/$migration"
 done
 docker compose up -d --build

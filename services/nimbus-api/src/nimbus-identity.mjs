@@ -339,6 +339,14 @@ export function createNimbusIdentity(pool) {
       return result.rows.map(row => ({ id: row.id, initialBalanceKopecks: Number(row.initial_balance_kopecks), createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(), claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null }));
     },
 
+    async revokeInvite(inviteId) {
+      const result = await pool.query(
+        `DELETE FROM nimbus_invites WHERE id = $1 AND claimed_at IS NULL RETURNING id`,
+        [inviteId]
+      );
+      return result.rowCount > 0;
+    },
+
     async listUsers() {
       const result = await pool.query(
         `SELECT u.id, u.email, u.role, u.created_at, COALESCE(w.balance_kopecks, 0) AS balance_kopecks
@@ -371,18 +379,21 @@ export function createNimbusIdentity(pool) {
       } finally { client.release(); }
     },
 
-    async createPayment({ userId, paymentId, orderId, amountKopecks, qrUrl, qrData }) {
+    async createPayment({ userId, paymentId, orderId, amountKopecks, qrUrl, qrData, provider = 'cashera_sbp', expiresAt = null }) {
+      const expiryTimestamp = expiresAt || new Date(Date.now() + 15 * 60 * 1000); // 15 minutes default
       await pool.query(
-        `INSERT INTO nimbus_payments (user_id, payment_id, order_id, amount_kopecks, qr_url, qr_data, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
-        [userId, paymentId, orderId, amountKopecks, qrUrl, qrData]
+        `INSERT INTO nimbus_payments (user_id, payment_id, order_id, amount_kopecks, qr_url, qr_data, status, provider, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)`,
+        [userId, paymentId, orderId, amountKopecks, qrUrl, qrData, provider, expiryTimestamp]
       );
-      return { paymentId, orderId, status: 'pending', amountKopecks };
+      return { paymentId, orderId, status: 'pending', amountKopecks, provider, expiresAt: expiryTimestamp.toISOString() };
     },
 
     async getPayment(paymentId) {
       const result = await pool.query(
-        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, created_at, completed_at
+        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, provider, 
+                created_at, completed_at, failed_at, cancelled_at, expires_at, error_message, 
+                webhook_received_at, last_status_check_at
          FROM nimbus_payments WHERE payment_id = $1`,
         [paymentId]
       );
@@ -397,14 +408,23 @@ export function createNimbusIdentity(pool) {
         status: row.status,
         qrUrl: row.qr_url,
         qrData: row.qr_data,
+        provider: row.provider,
         createdAt: new Date(row.created_at).toISOString(),
-        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+        failedAt: row.failed_at ? new Date(row.failed_at).toISOString() : null,
+        cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+        expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+        errorMessage: row.error_message,
+        webhookReceivedAt: row.webhook_received_at ? new Date(row.webhook_received_at).toISOString() : null,
+        lastStatusCheckAt: row.last_status_check_at ? new Date(row.last_status_check_at).toISOString() : null
       };
     },
 
     async getPaymentByOrderId(orderId) {
       const result = await pool.query(
-        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, created_at, completed_at
+        `SELECT id, user_id, payment_id, order_id, amount_kopecks, status, qr_url, qr_data, provider, 
+                created_at, completed_at, failed_at, cancelled_at, expires_at, error_message, 
+                webhook_received_at, last_status_check_at
          FROM nimbus_payments WHERE order_id = $1`,
         [orderId]
       );
@@ -419,24 +439,40 @@ export function createNimbusIdentity(pool) {
         status: row.status,
         qrUrl: row.qr_url,
         qrData: row.qr_data,
+        provider: row.provider,
         createdAt: new Date(row.created_at).toISOString(),
-        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+        failedAt: row.failed_at ? new Date(row.failed_at).toISOString() : null,
+        cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+        expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+        errorMessage: row.error_message,
+        webhookReceivedAt: row.webhook_received_at ? new Date(row.webhook_received_at).toISOString() : null,
+        lastStatusCheckAt: row.last_status_check_at ? new Date(row.last_status_check_at).toISOString() : null
       };
     },
 
-    async completePayment({ orderId, userId, amountKopecks }) {
+    async completePayment({ orderId, userId, amountKopecks, webhookReceived = false }) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        const updateFields = ['status = $2', 'completed_at = now()'];
+        const params = [orderId, 'completed'];
+        
+        if (webhookReceived) {
+          updateFields.push('webhook_received_at = now()');
+        }
+        
         const payment = await client.query(
-          `UPDATE nimbus_payments SET status = 'completed', completed_at = now()
-           WHERE order_id = $1 AND status = 'pending' RETURNING id`,
-          [orderId]
+          `UPDATE nimbus_payments SET ${updateFields.join(', ')}
+           WHERE order_id = $1 AND status = 'pending' RETURNING id, payment_id`,
+          params
         );
+        
         if (!payment.rowCount) {
           await client.query('ROLLBACK');
           return { alreadyProcessed: true };
         }
+        
         await client.query(
           `UPDATE nimbus_wallets SET balance_kopecks = balance_kopecks + $2, updated_at = now()
            WHERE user_id = $1`, [userId, amountKopecks]
@@ -444,10 +480,10 @@ export function createNimbusIdentity(pool) {
         await client.query(
           `INSERT INTO nimbus_wallet_ledger (user_id, entry_type, amount_kopecks, metadata)
            VALUES ($1, 'payment_topup', $2, $3)`,
-          [userId, amountKopecks, JSON.stringify({ orderId })]
+          [userId, amountKopecks, JSON.stringify({ orderId, paymentId: payment.rows[0].payment_id })]
         );
         await client.query('COMMIT');
-        return { success: true };
+        return { success: true, paymentId: payment.rows[0].payment_id };
       } catch (error) {
         await client.query('ROLLBACK');
         throw error;
@@ -456,9 +492,120 @@ export function createNimbusIdentity(pool) {
       }
     },
 
+    async failPayment({ orderId, errorMessage = null, webhookReceived = false }) {
+      const updateFields = ['status = $2', 'failed_at = now()'];
+      const params = [orderId, 'failed'];
+      
+      if (errorMessage) {
+        updateFields.push(`error_message = $${params.length + 1}`);
+        params.push(errorMessage);
+      }
+      
+      if (webhookReceived) {
+        updateFields.push('webhook_received_at = now()');
+      }
+      
+      const result = await pool.query(
+        `UPDATE nimbus_payments SET ${updateFields.join(', ')}
+         WHERE order_id = $1 AND status IN ('pending', 'expired') RETURNING payment_id, user_id`,
+        params
+      );
+      
+      if (!result.rowCount) {
+        return { alreadyProcessed: true };
+      }
+      
+      return { success: true, paymentId: result.rows[0].payment_id, userId: result.rows[0].user_id };
+    },
+
+    async cancelPayment({ orderId, errorMessage = null }) {
+      const updateFields = ['status = $2', 'cancelled_at = now()'];
+      const params = [orderId, 'cancelled'];
+      
+      if (errorMessage) {
+        updateFields.push(`error_message = $${params.length + 1}`);
+        params.push(errorMessage);
+      }
+      
+      const result = await pool.query(
+        `UPDATE nimbus_payments SET ${updateFields.join(', ')}
+         WHERE order_id = $1 AND status = 'pending' RETURNING payment_id, user_id`,
+        params
+      );
+      
+      if (!result.rowCount) {
+        return { alreadyProcessed: true };
+      }
+      
+      return { success: true, paymentId: result.rows[0].payment_id, userId: result.rows[0].user_id };
+    },
+
+    async expirePayment({ orderId }) {
+      const result = await pool.query(
+        `UPDATE nimbus_payments SET status = 'expired', failed_at = now()
+         WHERE order_id = $1 AND status = 'pending' AND expires_at < now() RETURNING payment_id, user_id`,
+        [orderId]
+      );
+      
+      if (!result.rowCount) {
+        return { alreadyProcessed: true };
+      }
+      
+      return { success: true, paymentId: result.rows[0].payment_id, userId: result.rows[0].user_id };
+    },
+
+    async updatePaymentStatusCheck({ paymentId }) {
+      await pool.query(
+        `UPDATE nimbus_payments SET last_status_check_at = now() WHERE payment_id = $1`,
+        [paymentId]
+      );
+    },
+
+    async getPendingPayments({ limit = 50, olderThanMinutes = 1 }) {
+      const result = await pool.query(
+        `SELECT id, payment_id, order_id, user_id, amount_kopecks, provider, created_at, expires_at, last_status_check_at
+         FROM nimbus_payments 
+         WHERE status = 'pending' 
+           AND expires_at > now()
+           AND (last_status_check_at IS NULL OR last_status_check_at < now() - interval '1 minute' * $1)
+         ORDER BY created_at ASC
+         LIMIT $2`,
+        [olderThanMinutes, limit]
+      );
+      return result.rows.map(row => ({
+        id: row.id,
+        paymentId: row.payment_id,
+        orderId: row.order_id,
+        userId: row.user_id,
+        amountKopecks: Number(row.amount_kopecks),
+        provider: row.provider,
+        createdAt: new Date(row.created_at).toISOString(),
+        expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+        lastStatusCheckAt: row.last_status_check_at ? new Date(row.last_status_check_at).toISOString() : null
+      }));
+    },
+
+    async getExpiredPayments({ limit = 100 }) {
+      const result = await pool.query(
+        `SELECT id, payment_id, order_id, user_id
+         FROM nimbus_payments 
+         WHERE status = 'pending' AND expires_at < now()
+         ORDER BY expires_at ASC
+         LIMIT $1`,
+        [limit]
+      );
+      return result.rows.map(row => ({
+        id: row.id,
+        paymentId: row.payment_id,
+        orderId: row.order_id,
+        userId: row.user_id
+      }));
+    },
+
     async listPayments(userId) {
       const result = await pool.query(
-        `SELECT id, payment_id, order_id, amount_kopecks, status, qr_url, created_at, completed_at
+        `SELECT id, payment_id, order_id, amount_kopecks, status, qr_url, provider, 
+                created_at, completed_at, failed_at, cancelled_at, expires_at, error_message
          FROM nimbus_payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`,
         [userId]
       );
@@ -469,8 +616,13 @@ export function createNimbusIdentity(pool) {
         amountKopecks: Number(row.amount_kopecks),
         status: row.status,
         qrUrl: row.qr_url,
+        provider: row.provider,
         createdAt: new Date(row.created_at).toISOString(),
-        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null
+        completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+        failedAt: row.failed_at ? new Date(row.failed_at).toISOString() : null,
+        cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+        expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+        errorMessage: row.error_message
       }));
     },
 
