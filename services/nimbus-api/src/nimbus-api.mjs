@@ -946,9 +946,16 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       return fail(res, 502, 'Не удалось выполнить запрос к модельному шлюзу.');
     }
     if (!upstream.ok) {
+      const upstreamStatus = upstream.status;
+      const upstreamRequestId = upstream.headers.get('x-request-id') || upstream.headers.get('request-id') || '';
+      console.warn('APINET rejected model request', {
+        model: model.id,
+        status: upstreamStatus,
+        requestId: upstreamRequestId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120) || null
+      });
       await identity.releaseModelRequest(reservationId).catch(() => {});
       await upstream.body?.cancel().catch(() => {});
-      return fail(res, 502, 'Шлюз модели отклонил запрос. Попробуйте ещё раз позже.');
+      return fail(res, 502, `Шлюз модели отклонил запрос (APINET HTTP ${upstreamStatus}). Попробуйте ещё раз позже.`);
     }
     if (!upstream.body) {
       await identity.releaseModelRequest(reservationId).catch(() => {});
