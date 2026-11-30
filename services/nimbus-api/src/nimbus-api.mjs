@@ -172,7 +172,8 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
     }
     try {
-      const result = await identity.login(req.body?.email, req.body?.password);
+      const userAgent = req.get('user-agent') || null;
+      const result = await identity.login(req.body?.email, req.body?.password, { ipAddress: ip, userAgent });
       loginAttempts.delete(ip);
       logSecurityEvent('login_success', { ip, email: req.body?.email, userId: result.user?.id });
       res.json({ ...result, user: await presentUser(result.user) });
@@ -189,7 +190,8 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       return fail(res, 429, 'Слишком много попыток. Подождите минуту.');
     }
     try {
-      const result = await identity.register(req.body || {});
+      const userAgent = req.get('user-agent') || null;
+      const result = await identity.register(req.body || {}, { ipAddress: ip, userAgent });
       loginAttempts.delete(ip);
       logSecurityEvent('register_success', { ip, email: req.body?.email, userId: result.user?.id });
       
@@ -371,6 +373,56 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
 
   app.get('/v1/me', auth, async (req, res) => res.json({ user: await presentUser(req.user) }));
   app.post('/v1/auth/logout', auth, async (req, res) => { await identity.revoke(req.accessToken); res.status(204).end(); });
+  
+  // Session management endpoints
+  app.get('/v1/auth/sessions', auth, async (req, res) => {
+    try {
+      const sessions = await identity.listSessions(req.user.id);
+      res.json({ sessions });
+    } catch (error) {
+      console.error('Failed to list sessions:', error);
+      fail(res, 500, 'Не удалось загрузить список сессий.');
+    }
+  });
+
+  app.delete('/v1/auth/sessions/:sessionId', auth, async (req, res) => {
+    if (!/^\d+$/.test(req.params.sessionId)) return fail(res, 400, 'Некорректный ID сессии.');
+    
+    try {
+      const success = await identity.revokeSession(req.user.id, parseInt(req.params.sessionId, 10));
+      if (!success) return fail(res, 404, 'Сессия не найдена.');
+      
+      logSecurityEvent('session_revoked', { 
+        userId: req.user.id, 
+        sessionId: req.params.sessionId 
+      });
+      res.status(204).end();
+    } catch (error) {
+      console.error('Failed to revoke session:', error);
+      fail(res, 500, 'Не удалось удалить сессию.');
+    }
+  });
+
+  app.delete('/v1/auth/sessions', auth, async (req, res) => {
+    try {
+      // Get current session ID to preserve it
+      const currentSession = await identity.authenticate(req.accessToken);
+      if (!currentSession?.sessionId) {
+        return fail(res, 401, 'Не удалось определить текущую сессию.');
+      }
+      
+      const count = await identity.revokeAllSessions(req.user.id, currentSession.sessionId);
+      logSecurityEvent('all_sessions_revoked', { 
+        userId: req.user.id, 
+        revokedCount: count 
+      });
+      res.json({ success: true, revokedCount: count });
+    } catch (error) {
+      console.error('Failed to revoke all sessions:', error);
+      fail(res, 500, 'Не удалось удалить сессии.');
+    }
+  });
+
   app.post('/v1/admin/invitations', auth, ownerOnly, async (req, res) => {
     try { res.status(201).json(await identity.createInvite({ createdBy: req.user.id, initialBalanceKopecks: req.body?.initialBalanceKopecks })); }
     catch (error) { fail(res, 400, error.message || 'Не удалось создать приглашение.'); }

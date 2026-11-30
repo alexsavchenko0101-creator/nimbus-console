@@ -81,10 +81,13 @@ export function createNimbusIdentity(pool) {
     return Number(result.rows[0]?.balance_kopecks || 0);
   }
   async function userForRow(row, client = pool) { return cleanUser(row, await balanceFor(row.id, client)); }
-  async function makeSession(userId) {
+  async function makeSession(userId, ipAddress = null, userAgent = null) {
     const accessToken = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
-    await pool.query('INSERT INTO nimbus_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [digest(accessToken), userId, expiresAt]);
+    await pool.query(
+      'INSERT INTO nimbus_sessions (token_hash, user_id, expires_at, ip_address, user_agent, last_activity_at) VALUES ($1, $2, $3, $4, $5, now())',
+      [digest(accessToken), userId, expiresAt, ipAddress, userAgent]
+    );
     return { accessToken, expiresAt: expiresAt.toISOString() };
   }
 
@@ -178,17 +181,17 @@ export function createNimbusIdentity(pool) {
       } finally { client.release(); }
     },
 
-    async login(email, password) {
+    async login(email, password, options = {}) {
       const normalized = normalizeEmail(email);
       const result = await pool.query('SELECT * FROM nimbus_users WHERE email = $1 AND disabled_at IS NULL', [normalized]);
       const row = result.rows[0];
       const dummyHash = `${'0'.repeat(32)}:${'0'.repeat(128)}`;
       const valid = await verifyPassword(password, row?.password_hash || dummyHash);
       if (!row || !valid) throw Object.assign(new Error('Неверный email или пароль.'), { status: 401 });
-      return { user: await userForRow(row), ...(await makeSession(row.id)) };
+      return { user: await userForRow(row), ...(await makeSession(row.id, options.ipAddress, options.userAgent)) };
     },
 
-    async register({ email, password }) {
+    async register({ email, password }, options = {}) {
       const normalized = normalizeEmail(email);
       const hash = await passwordHash(password);
       const client = await pool.connect();
@@ -203,7 +206,7 @@ export function createNimbusIdentity(pool) {
         const initialBalance = 0; // Новые пользователи начинают с нулевым балансом
         await client.query('INSERT INTO nimbus_wallets (user_id, balance_kopecks) VALUES ($1, $2)', [user.id, initialBalance]);
         await client.query('COMMIT');
-        return { user: cleanUser(user, initialBalance), ...(await makeSession(user.id)) };
+        return { user: cleanUser(user, initialBalance), ...(await makeSession(user.id, options.ipAddress, options.userAgent)) };
       } catch (error) {
         try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
         throw error;
@@ -213,14 +216,109 @@ export function createNimbusIdentity(pool) {
     async authenticate(accessToken) {
       if (typeof accessToken !== 'string' || accessToken.length < 30 || accessToken.length > 200) return null;
       const result = await pool.query(
-        `SELECT u.* FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
+        `SELECT u.*, s.id as session_id, s.ip_address, s.user_agent, s.created_at as session_created_at
+         FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, [digest(accessToken)]
       );
-      return result.rows[0] ? userForRow(result.rows[0]) : null;
+      if (!result.rows[0]) return null;
+      
+      // Update last activity timestamp
+      await pool.query('UPDATE nimbus_sessions SET last_activity_at = now() WHERE token_hash = $1', [digest(accessToken)]);
+      
+      const user = await userForRow(result.rows[0]);
+      return { ...user, sessionId: result.rows[0].session_id };
     },
 
     async revoke(accessToken) {
       if (typeof accessToken === 'string' && accessToken.length < 201) await pool.query('DELETE FROM nimbus_sessions WHERE token_hash = $1', [digest(accessToken)]);
+    },
+
+    async rotateSession(accessToken, ipAddress = null, userAgent = null) {
+      if (typeof accessToken !== 'string' || accessToken.length < 30 || accessToken.length > 200) return null;
+      
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        
+        // Find existing session
+        const result = await client.query(
+          `SELECT u.id as user_id, s.id as session_id
+           FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
+           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL
+           FOR UPDATE`,
+          [digest(accessToken)]
+        );
+        
+        if (!result.rows[0]) {
+          await client.query('ROLLBACK');
+          return null;
+        }
+        
+        const { user_id, session_id } = result.rows[0];
+        
+        // Create new token
+        const newAccessToken = randomBytes(32).toString('base64url');
+        const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
+        
+        // Update session with new token and rotation timestamp
+        await client.query(
+          `UPDATE nimbus_sessions 
+           SET token_hash = $1, expires_at = $2, rotated_at = now(), 
+               ip_address = COALESCE($3, ip_address), user_agent = COALESCE($4, user_agent),
+               last_activity_at = now()
+           WHERE id = $5`,
+          [digest(newAccessToken), expiresAt, ipAddress, userAgent, session_id]
+        );
+        
+        await client.query('COMMIT');
+        return { accessToken: newAccessToken, expiresAt: expiresAt.toISOString() };
+      } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* Preserve the original error. */ }
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async listSessions(userId) {
+      const result = await pool.query(
+        `SELECT id, ip_address, user_agent, created_at, last_activity_at, rotated_at, expires_at
+         FROM nimbus_sessions
+         WHERE user_id = $1 AND expires_at > now()
+         ORDER BY last_activity_at DESC`,
+        [userId]
+      );
+      
+      return result.rows.map(row => ({
+        id: row.id,
+        ipAddress: row.ip_address,
+        userAgent: row.user_agent,
+        createdAt: new Date(row.created_at).toISOString(),
+        lastActivityAt: row.last_activity_at ? new Date(row.last_activity_at).toISOString() : null,
+        rotatedAt: row.rotated_at ? new Date(row.rotated_at).toISOString() : null,
+        expiresAt: new Date(row.expires_at).toISOString()
+      }));
+    },
+
+    async revokeSession(userId, sessionId) {
+      const result = await pool.query(
+        'DELETE FROM nimbus_sessions WHERE id = $1 AND user_id = $2 RETURNING id',
+        [sessionId, userId]
+      );
+      return result.rowCount > 0;
+    },
+
+    async revokeAllSessions(userId, exceptSessionId = null) {
+      let query = 'DELETE FROM nimbus_sessions WHERE user_id = $1';
+      const params = [userId];
+      
+      if (exceptSessionId) {
+        query += ' AND id != $2';
+        params.push(exceptSessionId);
+      }
+      
+      const result = await pool.query(query + ' RETURNING id', params);
+      return result.rowCount;
     },
 
     async createInvite({ createdBy, initialBalanceKopecks = 0 }) {
