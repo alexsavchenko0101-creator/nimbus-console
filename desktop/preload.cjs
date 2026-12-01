@@ -15,7 +15,15 @@ contextBridge.exposeInMainWorld('nimbusDesktop', Object.freeze({
   login: credentials => ipcRenderer.invoke('nimbus:login', credentials),
   register: credentials => ipcRenderer.invoke('nimbus:register', credentials),
   logout: () => ipcRenderer.invoke('nimbus:logout'),
+  refreshSession: () => ipcRenderer.invoke('nimbus:refresh-session'),
   openExternal: url => ipcRenderer.invoke('nimbus:open-external', url),
+  downloadUpdate: details => ipcRenderer.invoke('nimbus:download-update', details),
+  showUpdateDownload: filename => ipcRenderer.invoke('nimbus:show-update-download', filename),
+  onUpdateDownloadProgress: callback => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('nimbus:update-progress', listener);
+    return () => ipcRenderer.removeListener('nimbus:update-progress', listener);
+  },
   openClaudeTerminal: (projectPath, model) => ipcRenderer.invoke('nimbus:open-claude-terminal', { projectPath, model }),
   listMcpServers: () => ipcRenderer.invoke('nimbus:mcp-list'),
   addMcpServer: server => ipcRenderer.invoke('nimbus:mcp-add', server),

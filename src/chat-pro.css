@@ -1363,6 +1363,136 @@
   transform: scale(1.1);
 }
 
+.chat-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-error-banner .chat-retry-button {
+  width: auto;
+  height: 32px;
+  padding: 0 12px;
+  border-color: rgba(252, 165, 165, 0.35);
+  color: #fff;
+  font-weight: 600;
+}
+
+.chat-error-banner .chat-retry-button:hover {
+  background: rgba(239, 68, 68, 0.24);
+  transform: none;
+}
+
+.context-summary-notice {
+  max-width: 900px;
+  width: calc(100% - 64px);
+  margin: 12px auto 0;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.context-summary-notice button {
+  color: var(--color-text-primary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.context-summary-notice button:hover { text-decoration: underline; }
+
+.context-summary-editor {
+  min-height: 280px;
+  max-height: min(55vh, 620px);
+  resize: vertical;
+  line-height: 1.55;
+  font-family: inherit;
+}
+
+.account-offline-banner {
+  max-width: 900px;
+  width: calc(100% - 64px);
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: var(--radius-md);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.account-offline-banner button {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.account-reconnecting-banner { justify-content: flex-start; }
+
+.account-offline-start {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+}
+
+.account-offline-start h1 { margin: 4px 0 0; color: var(--color-text-primary); font-size: 22px; }
+.account-offline-start p { max-width: 420px; margin: 0 0 8px; color: var(--color-text-secondary); }
+
+.update-download-progress,
+.update-download-success {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.035);
+  display: grid;
+  gap: 8px;
+}
+
+.update-download-progress-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.update-download-progress progress {
+  width: 100%;
+  height: 7px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.update-download-progress progress::-webkit-progress-bar { background: rgba(255, 255, 255, 0.1); }
+.update-download-progress progress::-webkit-progress-value { background: #fff; border-radius: 999px; transition: width 180ms ease; }
+.update-download-progress progress::-moz-progress-bar { background: #fff; border-radius: 999px; }
+.update-download-progress small,
+.update-download-success span { color: var(--color-text-secondary); font-size: 12px; }
+.update-download-success .text-button { justify-self: start; }
+
 /* ========================================
    LOADING STATES
    ======================================== */

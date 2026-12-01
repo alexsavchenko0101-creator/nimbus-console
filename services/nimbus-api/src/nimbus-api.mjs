@@ -55,20 +55,25 @@ function modelCatalogMetadata(item) {
 }
 
 function appVersionInfo() {
-  const version = '0.8.4';
+  const configuredVersion = String(process.env.NIMBUS_APP_VERSION || '').trim();
+  const version = /^\d+\.\d+\.\d+$/.test(configuredVersion) ? configuredVersion : '0.8.6';
+  const configuredSha256 = String(process.env.NIMBUS_APP_SHA256 || '').trim().toLowerCase();
+  const sha256 = /^[a-f0-9]{64}$/.test(configuredSha256) ? configuredSha256 : null;
   const githubRelease = `https://github.com/alexsavchenko0101-creator/nimbus-console/releases/download/v${version}`;
   const publicHost = String(process.env.NIMBUS_PUBLIC_HOST || '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
   const serverRelease = publicHost ? `https://${publicHost}/releases` : githubRelease;
   const arm64Download = `${serverRelease}/Nimbus-Console-${version}-arm64.dmg`;
   return {
     version,
-    releaseDate: '2026-11-30',
+    releaseDate: '2026-12-01',
+    downloadFilename: `Nimbus-Console-${version}-arm64.dmg`,
+    sha256,
     changelog: [
-      'Проверка обновлений автоматически переключается на сервер Nimbus, если GitHub недоступен',
-      'Кнопка проверки обновлений остаётся доступной при ошибке',
-      'Длинные ответы автоматически продолжаются в том же чате',
-      'Старая история автоматически сжимается в краткий контекст',
-      'Полная видимая переписка сохраняется'
+      'Понятные ошибки шлюза, безопасный повтор только после подтверждённого возврата резерва',
+      'Выжимка длинного чата видна и редактируется без потери полной истории',
+      'Восстановление связи с Nimbus и продление сессии до истечения',
+      'Загрузка обновления с прогрессом и проверкой SHA-256, установка остаётся ручной',
+      'Деплой сверяет Compose и Caddy с проектом и восстанавливает прошлую конфигурацию при сбое'
     ],
     downloads: {
       mac: {
@@ -105,7 +110,7 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
-  const fail = (res, status, message) => res.status(status).json({ error: message });
+  const fail = (res, status, message, details = {}) => res.status(status).json({ error: message, ...details });
 
   // Security event logging
   const logSecurityEvent = (event, details = {}) => {
@@ -180,7 +185,11 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
     catch (error) {
       logSecurityEvent('login_failed', { ip, email: req.body?.email, reason: error.message });
-      fail(res, error.status || 401, error.status ? error.message : 'Неверный email или пароль.');
+      if (error.status === 401) return fail(res, 401, 'Неверный email или пароль.');
+      if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500) {
+        return fail(res, error.status, error.message);
+      }
+      fail(res, 500, 'Внутренняя ошибка сервера. Повторите попытку позже.');
     }
   });
   app.post('/v1/auth/register', async (req, res) => {
@@ -372,6 +381,19 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
   }
 
   app.get('/v1/me', auth, async (req, res) => res.json({ user: await presentUser(req.user) }));
+  app.post('/v1/auth/refresh', auth, async (req, res) => {
+    try {
+      const session = await identity.rotateSession(req.accessToken, req.ip, req.get('user-agent') || null);
+      if (!session) return fail(res, 401, 'Сессия Nimbus истекла. Войдите в аккаунт заново.', { code: 'SESSION_EXPIRED' });
+      const user = await identity.authenticate(session.accessToken);
+      if (!user) return fail(res, 401, 'Не удалось обновить сессию. Войдите в аккаунт заново.', { code: 'SESSION_EXPIRED' });
+      logSecurityEvent('session_rotated', { userId: user.id, sessionId: user.sessionId });
+      res.json({ ...session, user: await presentUser(user) });
+    } catch (error) {
+      console.error('Session refresh failed:', error.message);
+      fail(res, 503, 'Не удалось обновить сессию Nimbus. Повторите попытку позже.', { code: 'SESSION_REFRESH_UNAVAILABLE' });
+    }
+  });
   app.post('/v1/auth/logout', auth, async (req, res) => { await identity.revoke(req.accessToken); res.status(204).end(); });
   
   // Session management endpoints
@@ -1114,8 +1136,12 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
         signal
       });
     } catch {
-      await identity.releaseModelRequest(reservationId).catch(() => {});
-      return fail(res, 502, 'Не удалось выполнить запрос к модельному шлюзу.');
+      // A connection can drop after APINET accepted the request. Keep the reservation
+      // in the unknown state so a retry cannot silently duplicate a provider charge.
+      await identity.retainReservation(reservationId).catch(() => {});
+      return fail(res, 502, 'Связь с модельным шлюзом прервалась. Статус списания пока неизвестен; проверьте баланс перед повтором.', {
+        code: 'MODEL_GATEWAY_OUTCOME_UNKNOWN', retryable: false, billingStatus: 'unknown'
+      });
     }
     if (!upstream.ok) {
       const upstreamStatus = upstream.status;
@@ -1125,13 +1151,25 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
         status: upstreamStatus,
         requestId: upstreamRequestId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120) || null
       });
-      await identity.releaseModelRequest(reservationId).catch(() => {});
+      let billingStatus = 'unknown';
+      try { await identity.releaseModelRequest(reservationId); billingStatus = 'released'; } catch { /* Keep retries disabled if the reservation state could not be confirmed. */ }
       await upstream.body?.cancel().catch(() => {});
-      return fail(res, 502, `Шлюз модели отклонил запрос (APINET HTTP ${upstreamStatus}). Попробуйте ещё раз позже.`);
+      // Retry only an explicit rate-limit rejection. A provider 5xx may happen
+      // after the provider accepted the request, so it is ambiguous even when
+      // Nimbus can return its own wallet reservation.
+      const safeToRetry = billingStatus === 'released' && upstreamStatus === 429;
+      return fail(res, 502, billingStatus === 'released'
+        ? `Модельный провайдер ответил кодом ${upstreamStatus}. Резерв баланса Nimbus возвращён.${safeToRetry ? ' Запрос можно безопасно повторить.' : ' Автоматический безопасный повтор недоступен.'}`
+        : `Модельный провайдер ответил кодом ${upstreamStatus}, но статус резерва не подтверждён. Проверьте баланс перед повтором.`, {
+        code: 'MODEL_GATEWAY_REJECTED', retryable: safeToRetry, billingStatus,
+        upstreamStatus, requestId: upstreamRequestId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120) || null
+      });
     }
     if (!upstream.body) {
-      await identity.releaseModelRequest(reservationId).catch(() => {});
-      return fail(res, 502, 'Модельный шлюз не вернул поток ответа.');
+      await identity.retainReservation(reservationId).catch(() => {});
+      return fail(res, 502, 'Модельный шлюз не вернул поток ответа. Статус списания неизвестен; проверьте баланс.', {
+        code: 'MODEL_GATEWAY_OUTCOME_UNKNOWN', retryable: false, billingStatus: 'unknown'
+      });
     }
     const contentType = upstream.headers.get('content-type');
     if (contentType) res.setHeader('Content-Type', contentType);

@@ -8,7 +8,7 @@ import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
 
-const CURRENT_VERSION = '0.8.4';
+const CURRENT_VERSION = '0.8.6';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -317,7 +317,10 @@ function NimbusLogin({ onAuthenticated }) {
       setPassword('');
       onAuthenticated(user);
     } catch (err) {
-      setError(err.message || 'Не удалось войти.');
+      const message = typeof err?.message === 'string'
+        ? err.message.replace(/^Error invoking remote method '[^']+':\s*Error:\s*/, '').trim()
+        : '';
+      setError(message || 'Не удалось войти.');
     } finally {
       setBusy(false);
     }
@@ -1070,6 +1073,7 @@ function McpExtensionsModal({ onClose }) {
 function App() {
   const [account, setAccount] = useState(null);
   const [accountChecked, setAccountChecked] = useState(false);
+  const [accountConnectionStatus, setAccountConnectionStatus] = useState('checking');
   const [accountModal, setAccountModal] = useState(false);
   const [profiles, setProfiles] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -1109,6 +1113,11 @@ function App() {
   const [modelSearch, setModelSearch] = useState('');
   const [chatStatus, setChatStatus] = useState('idle');
   const [chatError, setChatError] = useState('');
+  const [retryableTurn, setRetryableTurn] = useState(null);
+  const [contextSummaryOpen, setContextSummaryOpen] = useState(false);
+  const [contextSummaryDraft, setContextSummaryDraft] = useState('');
+  const [contextSummarySaving, setContextSummarySaving] = useState(false);
+  const [contextSummaryError, setContextSummaryError] = useState('');
   const [chatActivity, setChatActivity] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
@@ -1119,6 +1128,7 @@ function App() {
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState('');
+  const [updateDownload, setUpdateDownload] = useState({ status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
   const [chatCredentialsPrompt, setChatCredentialsPrompt] = useState(null);
   const [chatCredentials, setChatCredentials] = useState({ proxyPassword: '', claudeProxyPassword: '' });
   const [chatAuthPrompt, setChatAuthPrompt] = useState(null);
@@ -1209,12 +1219,25 @@ function App() {
     api('/api/account/status').then(payload => {
       if (!mounted) return;
       setAccount(payload.user || null);
-      if (!payload.user) void window.nimbusDesktop?.logout?.().catch(() => {});
+      setAccountConnectionStatus(payload.status || (payload.user ? 'online' : 'signed_out'));
+      if (!payload.user && payload.status !== 'offline') void window.nimbusDesktop?.logout?.().catch(() => {});
     })
-      .catch(err => { if (mounted) setChatError(err.message); })
+      .catch(err => { if (mounted) { setChatError(err.message); setAccountConnectionStatus('offline'); } })
       .finally(() => { if (mounted) setAccountChecked(true); });
     return () => { mounted = false; };
   }, []);
+
+  useEffect(() => {
+    if (accountConnectionStatus !== 'offline') return undefined;
+    const timer = setInterval(() => {
+      api('/api/account/status').then(payload => {
+        setAccount(payload.user || null);
+        setAccountConnectionStatus(payload.status || (payload.user ? 'online' : 'signed_out'));
+        if (!payload.user && payload.status !== 'offline') void window.nimbusDesktop?.logout?.().catch(() => {});
+      }).catch(() => {});
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [accountConnectionStatus]);
 
   useEffect(() => {
     if (!account?.id) { setLoading(false); return; }
@@ -1238,6 +1261,7 @@ function App() {
     setUpdateChecking(true);
     setUpdateCheckError('');
     try {
+      let githubCandidate = null;
       let githubError = null;
       try {
         const githubResponse = await fetch('https://api.github.com/repos/alexsavchenko0101-creator/nimbus-console/releases/latest', {
@@ -1248,6 +1272,7 @@ function App() {
         const release = await githubResponse.json();
         if (typeof release?.tag_name !== 'string') throw new Error('GitHub вернул некорректную версию.');
         const version = release.tag_name.replace(/^v/i, '');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('GitHub вернул некорректную версию.');
 
         // Find the correct asset for current platform
         const platform = window.nimbusDesktop?.platform || 'mac';
@@ -1258,7 +1283,10 @@ function App() {
           ? (arch === 'arm64' ? /arm64\.dmg$/ : /x64\.dmg$/)
           : (arch === 'arm64' ? /arm64\.AppImage$/ : /x64\.AppImage$/);
 
-        const asset = (Array.isArray(release.assets) ? release.assets : []).find(a => assetPattern.test(a.name));
+        const expectedAssetName = platform === 'mac' && arch === 'arm64'
+          ? `Nimbus-Console-${version}-arm64.dmg`
+          : null;
+        const asset = (Array.isArray(release.assets) ? release.assets : []).find(a => expectedAssetName ? a.name === expectedAssetName : assetPattern.test(a.name));
         if (asset) downloadUrl = asset.browser_download_url;
 
         // Parse release notes (markdown) into changelog array
@@ -1273,23 +1301,25 @@ function App() {
         // Convert ISO date to YYYY-MM-DD
         const releaseDate = release.published_at ? release.published_at.split('T')[0] : null;
 
-        setLatestVersion({
+        githubCandidate = {
           version,
           downloadUrl,
           changelog: changelog.length > 0 ? changelog : ['Исправления и улучшения'],
           releaseDate,
+          downloadFilename: asset?.name || '',
+          expectedSha256: typeof asset?.digest === 'string' && /^sha256:[a-f0-9]{64}$/i.test(asset.digest) ? asset.digest.slice(7) : null,
           source: 'github'
-        });
-        setUpdateAvailable(compareVersions(version, CURRENT_VERSION) > 0);
-        return;
+        };
       } catch (error) {
         githubError = error;
         console.warn('GitHub update check failed; trying Nimbus API:', error);
       }
 
+      let nimbusCandidate = null;
+      let nimbusError = null;
       try {
         const versionInfo = await api('/api/gateway/app-version');
-        if (typeof versionInfo?.version !== 'string') throw new Error('Nimbus API вернул некорректную версию.');
+        if (typeof versionInfo?.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(versionInfo.version)) throw new Error('Nimbus API вернул некорректную версию.');
         let downloadUrl = versionInfo.downloadUrl;
 
         if (versionInfo.downloads) {
@@ -1300,14 +1330,47 @@ function App() {
           }
         }
 
-        setLatestVersion({ ...versionInfo, downloadUrl, source: 'nimbus' });
-        setUpdateAvailable(compareVersions(versionInfo.version, CURRENT_VERSION) > 0);
+        const expectedSha256 = typeof versionInfo.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(versionInfo.sha256) ? versionInfo.sha256 : null;
+        const downloadFilename = versionInfo.downloadFilename || (downloadUrl ? decodeURIComponent(new URL(downloadUrl).pathname.split('/').pop() || '') : '');
+        nimbusCandidate = { ...versionInfo, downloadUrl, downloadFilename, expectedSha256, source: 'nimbus' };
       } catch (error) {
-        console.error('Both update sources failed:', { githubError, nimbusError: error });
+        nimbusError = error;
+      }
+
+      const latest = githubCandidate && nimbusCandidate
+        ? (compareVersions(nimbusCandidate.version, githubCandidate.version) > 0 ? nimbusCandidate : githubCandidate)
+        : githubCandidate || nimbusCandidate;
+      if (latest) {
+        setLatestVersion(latest);
+        setUpdateDownload({ status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
+        setUpdateAvailable(compareVersions(latest.version, CURRENT_VERSION) > 0);
+      } else {
+        console.error('Both update sources failed:', { githubError, nimbusError });
         setUpdateCheckError('Не удалось проверить обновления. Нажмите «Проверить обновления» ещё раз.');
       }
     } finally {
       setUpdateChecking(false);
+    }
+  };
+
+  useEffect(() => window.nimbusDesktop?.onUpdateDownloadProgress?.(progress => {
+    setUpdateDownload(current => ({ ...current, ...progress, status: progress.status || 'downloading' }));
+  }), []);
+
+  const downloadLatestUpdate = async () => {
+    if (!latestVersion?.downloadUrl) return;
+    const desktop = window.nimbusDesktop;
+    if (!desktop?.downloadUpdate || !latestVersion.expectedSha256 || !latestVersion.downloadFilename) {
+      if (desktop?.openExternal) await desktop.openExternal(latestVersion.downloadUrl).catch(error => setUpdateCheckError(error.message));
+      else window.open(latestVersion.downloadUrl, '_blank');
+      return;
+    }
+    setUpdateDownload({ status: 'downloading', transferred: 0, total: 0, percent: 0, path: '', error: '' });
+    try {
+      const result = await desktop.downloadUpdate({ url: latestVersion.downloadUrl, filename: latestVersion.downloadFilename, sha256: latestVersion.expectedSha256 });
+      setUpdateDownload(current => ({ ...current, status: 'complete', path: result.path, percent: 100 }));
+    } catch (error) {
+      setUpdateDownload(current => ({ ...current, status: 'error', error: error.message || 'Не удалось скачать обновление.' }));
     }
   };
 
@@ -1415,7 +1478,7 @@ function App() {
     catch (error) { setChatError(error.message); return; }
     try { chatSocketRef.current?.close(); fileSocketRef.current?.close(); setupSocketRef.current?.close(); }
     catch { /* Account sockets are closed during sign-out. */ }
-    setAccountModal(false); setAccount(null); setGatewayConfigured(false); setGatewayModels([]); setChats([]); setProjects([]); setProfiles([]); setActiveChatId(null); setSelectedProjectId(null);
+    setAccountModal(false); setAccount(null); setAccountConnectionStatus('signed_out'); setGatewayConfigured(false); setGatewayModels([]); setChats([]); setProjects([]); setProfiles([]); setActiveChatId(null); setSelectedProjectId(null);
   };
   const saveProject = async form => {
     const editing = projects.some(project => project.id === form.id);
@@ -1913,7 +1976,7 @@ function App() {
         { id: userMessageId, role: 'user', content: text, attachments: images.map(({name, dataUrl}) => ({name, dataUrl})), status: 'complete', createdAt },
         { id: assistantMessageId, role: 'assistant', content: '', status: 'streaming', createdAt }]
     }));
-    setChatBusy(true); setChatActivity(''); setChatError('');
+    setChatBusy(true); setChatActivity(''); setChatError(''); setRetryableTurn(null);
     socket.send(JSON.stringify({
       type: 'prompt', text, images, userMessageId, assistantMessageId, turnId: crypto.randomUUID(),
       model: chat.model || defaultModel, permissionMode: chat.permissionMode || 'auto'
@@ -1960,6 +2023,10 @@ function App() {
         setChatActivity(labels[message.tool] || `Работает: ${message.tool || 'инструмент'}`);
       } else if (message.type === 'plan') {
         updateChat(chat.id, { plan: Array.isArray(message.plan) ? message.plan : [] });
+      } else if (message.type === 'context-summary' || message.type === 'context-summary-updated') {
+        updateChat(chat.id, { contextSummary: message.summary, contextSummaryMeta: message.meta || null });
+        setContextSummarySaving(false);
+        setContextSummaryError('');
       } else if (message.type === 'approval-required') {
         setToolApproval({ approvalId: message.approvalId, input: message.input || {}, kind: message.kind || 'command', label: message.label || '' });
         setChatActivity('Ожидает вашего подтверждения');
@@ -1975,6 +2042,9 @@ function App() {
         setChatAuthPassword(''); setChatAuthPrompt({ chatId: chat.id, prompt: message.prompt || 'Пароль SSH' });
       } else if (message.type === 'error') {
         setChatError(message.message || 'Не удалось выполнить запрос.'); setChatBusy(false); setChatActivity(''); setChatStatus('error');
+        setRetryableTurn(message.retryable === true && message.billingStatus === 'released' && (!project || project.mode === 'local')
+          ? { chatId: chat.id, userMessageId: message.userMessageId, assistantMessageId: message.messageId }
+          : null);
         if (!project || project.mode === 'local') api('/api/account/status').then(payload => { if (payload.user) setAccount(payload.user); }).catch(() => {});
         if (message.messageId) updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, status: item.content ? 'incomplete' : 'error' } : item) }));
       } else if (message.type === 'connection-closed') {
@@ -1991,6 +2061,36 @@ function App() {
         setChatBusy(false); setChatActivity('');
       }
     };
+  };
+
+  const retryChatTurn = () => {
+    const socket = chatSocketRef.current;
+    if (!retryableTurn || retryableTurn.chatId !== activeChatId || socket?.readyState !== WebSocket.OPEN || chatSocketIdRef.current !== activeChatId) return;
+    updateChat(activeChatId, current => ({ messages: (current.messages || []).map(item => item.id === retryableTurn.assistantMessageId ? { ...item, content: '', status: 'streaming' } : item) }));
+    setRetryableTurn(null); setChatError(''); setChatBusy(true); setChatActivity('Повторяем запрос…'); setChatStatus('connected');
+    socket.send(JSON.stringify({ type: 'retry', userMessageId: retryableTurn.userMessageId, assistantMessageId: retryableTurn.assistantMessageId }));
+  };
+
+  const refreshAccountConnection = async () => {
+    setAccountConnectionStatus('checking');
+    try { await window.nimbusDesktop?.refreshSession?.(); } catch { /* Keep the cached account visible while offline. */ }
+    try {
+      const payload = await api('/api/account/status');
+      setAccount(payload.user || null);
+      setAccountConnectionStatus(payload.status || (payload.user ? 'online' : 'signed_out'));
+      if (!payload.user && payload.status !== 'offline') await window.nimbusDesktop?.logout?.().catch(() => {});
+    } catch {
+      setAccountConnectionStatus('offline');
+    }
+  };
+
+  const saveContextSummary = () => {
+    const socket = chatSocketRef.current;
+    const summary = contextSummaryDraft.trim();
+    if (!summary || summary.length > 12_000) { setContextSummaryError('Введите выжимку длиной до 12 000 символов.'); return; }
+    if (socket?.readyState !== WebSocket.OPEN || chatSocketIdRef.current !== activeChatId) { setContextSummaryError('Сначала подключитесь к этому чату.'); return; }
+    setContextSummarySaving(true); setContextSummaryError('');
+    socket.send(JSON.stringify({ type: 'set-context-summary', summary }));
   };
 
   const submitChat = async event => {
@@ -2101,7 +2201,8 @@ function App() {
   };
 
   if (!accountChecked) return <main className="account-loading"><span className="spinner"/>Проверяем аккаунт Nimbus…</main>;
-  if (!account) return <NimbusLogin onAuthenticated={user => { setAccount(user); setChatError(''); }}/>;
+  if (!account && accountConnectionStatus === 'offline') return <main className="account-loading account-offline-start"><NimbusLogo/><h1>Нет связи с Nimbus API</h1><p>Сохранённая сессия не удалена. Проверьте интернет и попробуйте подключиться снова.</p><button className="button button-primary" onClick={() => void refreshAccountConnection()}>Переподключить</button></main>;
+  if (!account) return <NimbusLogin onAuthenticated={user => { setAccount(user); setAccountConnectionStatus('online'); setChatError(''); }}/>;
   if (loading) return <main className="account-loading"><span className="spinner"/>Загружаем рабочее пространство…</main>;
 
   return <div className="app-shell chat-shell">
@@ -2141,14 +2242,7 @@ function App() {
               <small>{updateChecking ? 'Проверяем версии…' : updateAvailable ? 'Доступна новая версия' : updateCheckError ? 'Проверка не удалась' : latestVersion ? 'Установлена последняя версия' : 'Проверим доступность новой версии'}</small>
             </div>
             {updateCheckError && <p className="update-menu-error" role="status">{updateCheckError}</p>}
-            {updateAvailable && latestVersion?.downloadUrl && <button role="menuitem" onClick={() => {
-              if (window.nimbusDesktop?.openExternal) {
-                window.nimbusDesktop.openExternal(latestVersion.downloadUrl);
-              } else {
-                window.open(latestVersion.downloadUrl, '_blank');
-              }
-              setUpdateMenuOpen(false);
-            }}>
+            {updateAvailable && latestVersion?.downloadUrl && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}>
               <Icon name="download" size={15}/>Скачать обновление
             </button>}
             {updateAvailable && latestVersion && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}><Icon name="spark" size={15}/>Что нового</button>}
@@ -2224,7 +2318,10 @@ function App() {
       </div>}
       <div className="chat-workspace">
         <section className="chat-column">
-          {chatError && <div className="chat-error-banner" role="alert"><span>{chatError}</span><button onClick={() => setChatError('')} aria-label="Закрыть"><Icon name="close" size={15}/></button></div>}
+          {account && accountConnectionStatus === 'offline' && <div className="account-offline-banner" role="status"><span>Нет связи с Nimbus API. История чатов и локальные файлы остаются на этом Mac.</span><button onClick={() => void refreshAccountConnection()}>Переподключить</button></div>}
+          {account && accountConnectionStatus === 'checking' && accountChecked && <div className="account-offline-banner account-reconnecting-banner" role="status"><span>Проверяем связь с Nimbus…</span></div>}
+          {chatError && <div className="chat-error-banner" role="alert"><span>{chatError}</span><div className="chat-error-actions">{retryableTurn?.chatId === activeChatId && <button className="chat-retry-button" onClick={retryChatTurn}>Повторить</button>}<button onClick={() => { setChatError(''); setRetryableTurn(null); }} aria-label="Закрыть"><Icon name="close" size={15}/></button></div></div>}
+          {activeChat?.contextSummary && <div className="context-summary-notice"><span>Выжимка контекста активна{activeChat.contextSummaryMeta?.updatedAt ? ` · ${new Date(activeChat.contextSummaryMeta.updatedAt).toLocaleDateString('ru-RU')}` : ''}</span><button onClick={() => { setContextSummaryDraft(activeChat.contextSummary); setContextSummaryError(''); setContextSummaryOpen(true); }}>Посмотреть и изменить</button></div>}
           <div className="chat-scroll" ref={chatScrollRef}>
             {activeChat && activeChat.messages && activeChat.messages.length > 0 ? <div className="message-list">
               {activeChat.plan?.length > 0 && <aside className="agent-plan" aria-label="План Nimbus"><div className="agent-plan-head"><strong>План работы</strong><span>{activeChat.plan.filter(step => step.status === 'completed').length}/{activeChat.plan.length}</span></div><ol>{activeChat.plan.map((step, index) => <li key={`${index}-${step.text}`} className={`agent-plan-step agent-plan-${step.status}`}><span>{step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◌' : index + 1}</span>{step.text}</li>)}</ol></aside>}
@@ -2325,15 +2422,19 @@ function App() {
       <header className="modal-head"><div><span className="eyebrow">ОБНОВЛЕНИЕ ПРИЛОЖЕНИЯ</span><h2 id="update-dialog-title">Nimbus Console {latestVersion?.version}</h2></div><button className="icon-button" onClick={() => setUpdateDialogOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>
       <div className="update-dialog-meta"><span>Установлена версия {CURRENT_VERSION}</span>{latestVersion?.releaseDate && <span>{new Date(`${latestVersion.releaseDate}T12:00:00`).toLocaleDateString('ru-RU')}</span>}</div>
       <div className="update-release-notes"><strong>Что нового</strong><ul>{(latestVersion?.changelog?.length ? latestVersion.changelog : ['Исправления и улучшения']).map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>
-      <p className="update-install-note">Архив загрузится на этот Mac. Откройте его и переместите Nimbus Console в папку «Программы», заменив предыдущую версию.</p>
-      <footer className="modal-foot"><span className="update-source-note">Загрузка {latestVersion?.source === 'github' ? 'с GitHub' : 'с сервера Nimbus'}</span><div><button className="button button-quiet" onClick={() => setUpdateDialogOpen(false)}>Позже</button><button className="button button-primary" disabled={!latestVersion?.downloadUrl} onClick={() => {
-        if (window.nimbusDesktop?.openExternal) {
-          window.nimbusDesktop.openExternal(latestVersion?.downloadUrl).catch(error => setUpdateCheckError(error.message));
-        } else {
-          window.open(latestVersion?.downloadUrl, '_blank');
-        }
-        setUpdateDialogOpen(false);
-      }}><Icon name="download" size={15}/>Скачать обновление</button></div></footer>
+      {updateDownload.status === 'downloading' && <div className="update-download-progress" role="status"><div className="update-download-progress-label"><span>Скачиваем и проверяем SHA-256…</span><strong>{updateDownload.percent == null ? 'Загрузка' : `${updateDownload.percent}%`}</strong></div><progress max="100" value={updateDownload.percent ?? undefined}/>{updateDownload.total > 0 && <small>{(updateDownload.transferred / 1024 / 1024).toFixed(1)} из {(updateDownload.total / 1024 / 1024).toFixed(1)} МБ</small>}</div>}
+      {updateDownload.status === 'complete' && <div className="update-download-success" role="status"><strong>Пакет загружен и контрольная сумма совпала.</strong><span>Откройте DMG и перетащите Nimbus Console в «Программы», подтвердив замену.</span><button className="text-button" onClick={() => window.nimbusDesktop?.showUpdateDownload?.(latestVersion?.downloadFilename || '')}>Показать в Finder</button></div>}
+      {updateDownload.status === 'error' && <div className="update-menu-error" role="alert">{updateDownload.error}</div>}
+      {!latestVersion?.expectedSha256 && <p className="update-install-note">Для этой сборки сервер не предоставил контрольную сумму. Откроется страница загрузки; проверьте файл перед установкой.</p>}
+      {updateDownload.status !== 'complete' && <p className="update-install-note">После загрузки откройте DMG и перетащите Nimbus Console в папку «Программы», подтвердив замену. Приложение не устанавливается без вашего действия.</p>}
+      <footer className="modal-foot"><span className="update-source-note">{updateDownload.status === 'complete' ? 'Загрузка проверена' : `Источник: ${latestVersion?.source === 'github' ? 'GitHub' : 'сервер Nimbus'}`}</span><div><button className="button button-quiet" onClick={() => setUpdateDialogOpen(false)}>Позже</button>{updateDownload.status === 'complete' ? <button className="button button-primary" onClick={() => window.nimbusDesktop?.showUpdateDownload?.(latestVersion?.downloadFilename || '')}><Icon name="folder" size={15}/>Показать файл</button> : <button className="button button-primary" disabled={!latestVersion?.downloadUrl || updateDownload.status === 'downloading'} onClick={() => { void downloadLatestUpdate(); }}><Icon name={updateDownload.status === 'downloading' ? 'refresh' : 'download'} size={15}/>{updateDownload.status === 'downloading' ? 'Загружается…' : 'Скачать обновление'}</button>}</div></footer>
+    </section></div>}
+    {contextSummaryOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setContextSummaryOpen(false); }}><section className="modal context-summary-modal" role="dialog" aria-modal="true" aria-labelledby="context-summary-title">
+      <header className="modal-head"><div><span className="eyebrow">ПАМЯТЬ ДЛИННОГО ЧАТА</span><h2 id="context-summary-title">Выжимка контекста</h2></div><button className="icon-button" onClick={() => setContextSummaryOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>
+      <p className="field-note">Nimbus использует этот текст, чтобы продолжать переписку после сжатия старой истории. Полная лента сообщений остаётся в чате. Можно исправить важные детали перед следующими ответами.</p>
+      <label className="field"><span>Краткая выжимка · до 12 000 символов</span><textarea className="context-summary-editor" maxLength={12_000} value={contextSummaryDraft} onChange={event => setContextSummaryDraft(event.target.value)} /></label>
+      {contextSummaryError && <div className="background-job-error" role="alert">{contextSummaryError}</div>}
+      <footer className="modal-foot"><span>{contextSummaryDraft.length.toLocaleString('ru-RU')} / 12 000</span><div><button className="button button-quiet" onClick={() => setContextSummaryOpen(false)}>Закрыть</button><button className="button button-primary" disabled={contextSummarySaving || !contextSummaryDraft.trim()} onClick={saveContextSummary}>{contextSummarySaving ? 'Сохраняем…' : 'Сохранить выжимку'}</button></div></footer>
     </section></div>}
     {toolApproval && <div className="modal-scrim"><section className="modal tool-approval-modal" role="dialog" aria-modal="true" aria-labelledby="tool-approval-title"><header className="modal-head"><div><span className="eyebrow">NIMBUS · ТРЕБУЕТСЯ ВАШЕ РЕШЕНИЕ</span><h2 id="tool-approval-title">Подтвердить действие?</h2></div><button className="icon-button" onClick={() => approveTool(false)} aria-label="Отклонить"><Icon name="close"/></button></header><p className="field-note">{toolApproval.kind === 'command' ? 'Команда выполнится в папке проекта с правами вашей учётной записи Mac.' : toolApproval.kind === 'mcp' ? 'Запрос отправится подключённому MCP‑серверу. Проверьте имя инструмента и данные.' : 'Будут запущены исследовательские субагенты. Каждый делает дополнительные оплачиваемые запросы к модели Nimbus.'}</p><strong className="tool-approval-label">{toolApproval.label || toolApproval.tool}</strong><pre className="tool-approval-command">{toolApproval.kind === 'command' ? toolApproval.input.command : JSON.stringify(toolApproval.input, null, 2)}</pre><footer className="modal-foot"><span><Icon name="lock" size={15}/> Действие требует подтверждения</span><div><button className="button button-quiet" onClick={() => approveTool(false)}>Отклонить</button><button className="button button-primary" onClick={() => approveTool(true)}>Разрешить</button></div></footer></section></div>}
     {setupState && <div className="modal-scrim setup-scrim"><section className="modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-modal-title">

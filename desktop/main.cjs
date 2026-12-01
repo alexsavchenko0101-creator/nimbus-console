@@ -2,8 +2,8 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, session, safeStorage, shell }
 const { spawn, spawnSync } = require('node:child_process');
 const { createServer } = require('node:net');
 const { join } = require('node:path');
-const { randomUUID } = require('node:crypto');
-const { chmod, access, readFile, writeFile, unlink, mkdir, stat, appendFile } = require('node:fs/promises');
+const { randomUUID, createHash } = require('node:crypto');
+const { chmod, access, readFile, writeFile, unlink, mkdir, stat, appendFile, open, rename } = require('node:fs/promises');
 const { constants } = require('node:fs');
 
 app.name = 'Nimbus Console';
@@ -16,6 +16,7 @@ let backendOrigin = null;
 let isStopping = false;
 let authBrowserWindow = null;
 let backendControlToken = null;
+let sessionRefreshPromise = null;
 
 function nimbusSessionPath() { return join(app.getPath('userData'), 'nimbus-session.bin'); }
 function mcpServersPath() { return join(app.getPath('userData'), 'mcp-servers.bin'); }
@@ -54,10 +55,120 @@ async function syncNimbusSession(sessionValue) {
       'Origin': backendOrigin,
       'Host': new URL(backendOrigin).host
     },
-    body: JSON.stringify(sessionValue ? { apiBase: normalizeNimbusApiBase(sessionValue.apiBase), accessToken: sessionValue.accessToken } : {}),
+    body: JSON.stringify(sessionValue ? { apiBase: normalizeNimbusApiBase(sessionValue.apiBase), accessToken: sessionValue.accessToken, user: sessionValue.user } : {}),
     signal: AbortSignal.timeout(15_000)
   });
   if (!response.ok) throw new Error('Не удалось передать сессию локальному модулю Nimbus.');
+}
+
+async function refreshStoredNimbusSession(force = false) {
+  if (sessionRefreshPromise) return sessionRefreshPromise;
+  sessionRefreshPromise = (async () => {
+    const saved = await readNimbusSession();
+    if (!saved?.apiBase || !saved?.accessToken) return { status: 'signed_out' };
+    const expiresAt = Date.parse(saved.expiresAt || '');
+    if (!force && Number.isFinite(expiresAt) && expiresAt - Date.now() > 7 * 86400_000) return { status: 'not_due' };
+    let response;
+    try {
+      response = await fetch(`${normalizeNimbusApiBase(saved.apiBase)}/v1/auth/refresh`, {
+        method: 'POST', headers: { Authorization: `Bearer ${saved.accessToken}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000)
+      });
+    } catch { return { status: 'offline' }; }
+    if (response.status === 401) {
+      await writeNimbusSession(null);
+      await syncNimbusSession(null);
+      return { status: 'signed_out' };
+    }
+    if (!response.ok) return { status: 'offline' };
+    const payload = await response.json().catch(() => ({}));
+    if (typeof payload.accessToken !== 'string' || payload.accessToken.length < 30 || !payload.user?.id) return { status: 'offline' };
+    const refreshed = { apiBase: normalizeNimbusApiBase(saved.apiBase), accessToken: payload.accessToken, expiresAt: payload.expiresAt, user: payload.user };
+    await writeNimbusSession(refreshed);
+    await syncNimbusSession(refreshed);
+    return { status: 'refreshed', user: payload.user };
+  })().finally(() => { sessionRefreshPromise = null; });
+  return sessionRefreshPromise;
+}
+
+function isTrustedUpdateUrl(parsed, filename, apiHostname = '') {
+  const version = filename?.match(/^Nimbus-Console-(\d+\.\d+\.\d+)-arm64\.dmg$/i)?.[1];
+  const githubAsset = Boolean(version)
+    && parsed.hostname === 'github.com'
+    && !parsed.search && !parsed.hash
+    && parsed.pathname === `/alexsavchenko0101-creator/nimbus-console/releases/download/v${version}/${filename}`;
+  const serverAsset = Boolean(version)
+    && Boolean(apiHostname && parsed.hostname === apiHostname)
+    && !parsed.search && !parsed.hash
+    && parsed.pathname === `/releases/${filename}`;
+  return githubAsset || serverAsset;
+}
+
+function isTrustedUpdateRedirect(parsed, source, apiHostname = '') {
+  if (parsed.protocol !== 'https:') return false;
+  if (source === 'server') return Boolean(apiHostname && parsed.hostname === apiHostname);
+  return parsed.hostname === 'release-assets.githubusercontent.com'
+    || parsed.hostname === 'objects.githubusercontent.com'
+    || parsed.hostname === 'githubusercontent.com'
+    || parsed.hostname.endsWith('.githubusercontent.com');
+}
+
+async function downloadNimbusUpdate(event, { url, filename, sha256 } = {}) {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может скачать обновление.');
+  let parsed;
+  try { parsed = new URL(String(url || '')); } catch { throw new Error('Некорректная ссылка на обновление.'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !/^Nimbus-Console-\d+\.\d+\.\d+-arm64\.dmg$/i.test(filename || '')) throw new Error('Разрешена только проверенная HTTPS-ссылка на пакет Nimbus.');
+  if (!/^[a-f0-9]{64}$/i.test(sha256 || '')) throw new Error('Издатель не предоставил контрольную сумму SHA-256 для проверки пакета.');
+  const saved = await readNimbusSession();
+  const apiHostname = saved?.apiBase ? new URL(normalizeNimbusApiBase(saved.apiBase)).hostname : '';
+  if (!isTrustedUpdateUrl(parsed, filename, apiHostname)) throw new Error('Ссылка не ведёт к релизу Nimbus Console.');
+  const source = parsed.hostname === apiHostname ? 'server' : 'github';
+  const downloadsDir = app.getPath('downloads');
+  await mkdir(downloadsDir, { recursive: true });
+  const target = join(downloadsDir, filename);
+  const temporary = join(downloadsDir, `.${filename}.${randomUUID()}.partial`);
+  let handle;
+  try {
+    let currentUrl = parsed;
+    let response;
+    for (let redirectCount = 0; redirectCount <= 5; redirectCount++) {
+      response = await fetch(currentUrl, { signal: AbortSignal.timeout(10 * 60_000), redirect: 'manual' });
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers.get('location');
+      if (!location || redirectCount === 5) throw new Error('Источник обновления вернул некорректное перенаправление.');
+      const nextUrl = new URL(location, currentUrl);
+      if (!isTrustedUpdateRedirect(nextUrl, source, apiHostname)) throw new Error('Загрузка перенаправлена на недоверенный домен.');
+      currentUrl = nextUrl;
+    }
+    if (!response?.ok || !response.body) throw new Error(`Сервер обновлений ответил с кодом ${response?.status || 'неизвестно'}.`);
+    const total = Number(response.headers.get('content-length')) || 0;
+    if (total > 1024 * 1024 * 1024) throw new Error('Пакет обновления превышает допустимый размер 1 ГБ.');
+    let transferred = 0;
+    const digest = createHash('sha256');
+    handle = await open(temporary, 'wx', 0o600);
+    for await (const value of response.body) {
+      const chunk = Buffer.from(value);
+      if (transferred + chunk.length > 1024 * 1024 * 1024) throw new Error('Пакет обновления превышает допустимый размер 1 ГБ.');
+      digest.update(chunk);
+      let offset = 0;
+      while (offset < chunk.length) {
+        const result = await handle.write(chunk, offset, chunk.length - offset);
+        if (!result.bytesWritten) throw new Error('Не удалось записать пакет обновления на диск.');
+        offset += result.bytesWritten;
+      }
+      transferred += chunk.length;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('nimbus:update-progress', { transferred, total, percent: total ? Math.min(99, Math.floor(transferred / total * 100)) : null });
+    }
+    await handle.close(); handle = null;
+    if (digest.digest('hex').toLowerCase() !== sha256.toLowerCase()) throw new Error('Контрольная сумма не совпала. Пакет удалён; скачайте его повторно.');
+    await rename(temporary, target);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('nimbus:update-progress', { transferred, total: total || transferred, percent: 100, status: 'complete', path: target });
+    return { path: target, filename };
+  } catch (error) {
+    try { await handle?.close(); } catch { /* Already closed. */ }
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 async function readMcpServers() {
@@ -120,7 +231,7 @@ async function submitNimbusCredentials(event, { apiBase, email, password, invite
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `Служба Nimbus ответила с кодом ${response.status}.`);
   if (typeof payload.accessToken !== 'string' || payload.accessToken.length < 30 || !payload.user?.id) throw new Error('Nimbus API вернул некорректную сессию.');
-  const sessionValue = { apiBase: base, accessToken: payload.accessToken, expiresAt: payload.expiresAt };
+  const sessionValue = { apiBase: base, accessToken: payload.accessToken, expiresAt: payload.expiresAt, user: payload.user };
   await writeNimbusSession(sessionValue);
   await syncNimbusSession(sessionValue);
   return payload.user;
@@ -378,6 +489,11 @@ ipcMain.handle('nimbus:logout', async event => {
   return { ok: true };
 });
 
+ipcMain.handle('nimbus:refresh-session', async event => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может обновить сессию.');
+  return refreshStoredNimbusSession(true);
+});
+
 ipcMain.handle('nimbus:window-minimize', event => {
   if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может управлять окном.');
   mainWindow.minimize();
@@ -409,6 +525,17 @@ ipcMain.handle('nimbus:open-external', async (event, url) => {
   return { ok: true };
 });
 
+ipcMain.handle('nimbus:download-update', (event, details) => downloadNimbusUpdate(event, details));
+ipcMain.handle('nimbus:show-update-download', async (event, value) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || typeof value !== 'string') throw new Error('Некорректный запрос файла обновления.');
+  const downloadsDir = app.getPath('downloads');
+  const target = join(downloadsDir, value);
+  if (target !== join(downloadsDir, value.split(/[\\/]/).pop()) || !value.split(/[\\/]/).pop()?.match(/^[a-zA-Z0-9._-]{1,120}\.(dmg|zip|AppImage)$/i)) throw new Error('Путь к файлу обновления некорректен.');
+  await access(target);
+  shell.showItemInFolder(target);
+  return { ok: true };
+});
+
 async function startBackend() {
   const backendDirectory = getBackendDirectory();
   const nodeBinary = getNodeBinary();
@@ -436,9 +563,14 @@ async function startBackend() {
     }
   });
   await waitForBackend(port);
-  const savedSession = await readNimbusSession();
+  let savedSession = await readNimbusSession();
   if (savedSession?.apiBase && savedSession?.accessToken) {
-    try { await syncNimbusSession(savedSession); }
+    let refreshResult;
+    try { refreshResult = await refreshStoredNimbusSession(); }
+    catch (error) { console.error('Could not refresh Nimbus session on startup:', error.message); }
+    if (refreshResult?.status === 'signed_out') savedSession = null;
+    else savedSession = await readNimbusSession() || savedSession;
+    try { if (savedSession) await syncNimbusSession(savedSession); }
     catch (error) { console.error('Could not restore Nimbus session in the local service:', error.message); }
   }
   try { await syncMcpServers(await readMcpServers(), true); } catch (error) { console.error('Could not restore MCP configuration in local service:', error.message); }
@@ -467,6 +599,8 @@ app.whenReady().then(async () => {
     await unlink(join(app.getPath('userData'), 'apinet-key.bin')).catch(error => { if (error.code !== 'ENOENT') console.error('Could not remove retired local APINET credential.'); });
     await startBackend();
     createWindow();
+    const sessionTimer = setInterval(() => { void refreshStoredNimbusSession().catch(error => console.error('Nimbus session refresh failed:', error.message)); }, 12 * 60 * 60 * 1000);
+    sessionTimer.unref?.();
   } catch (error) {
     dialog.showErrorBox('Nimbus Console не запустился', error.message);
     app.quit();

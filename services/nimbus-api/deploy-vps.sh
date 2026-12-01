@@ -22,10 +22,16 @@ command -v npm >/dev/null || { echo "Install Node.js and npm first." >&2; exit 1
 desktop_version="$(node -p "require('$project_dir/package.json').version")"
 release_asset="Nimbus-Console-${desktop_version}-arm64.dmg"
 release_path="$project_dir/release/$release_asset"
+deployment_id="$(date -u +%Y%m%dT%H%M%SZ)"
+release_checksum_path="${release_path}.sha256"
+static_root="/var/www/nimbus-console"
+static_stage="$static_root/.deploy-staging/$deployment_id"
 if [[ ! -f "$release_path" ]]; then
   echo "Missing $release_path. Build the macOS arm64 release first with npm run desktop:mac." >&2
   exit 1
 fi
+release_sha256="$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$release_path")"
+printf '%s  %s\n' "$release_sha256" "$release_asset" > "$release_checksum_path"
 
 echo "Building the Nimbus frontend for Caddy."
 (cd "$project_dir" && npm run build)
@@ -69,32 +75,93 @@ docker compose version
 REMOTE
 
 echo "Copying Nimbus API files to $target:$remote_dir (the remote .env is excluded)."
-ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p '$remote_dir'"
+ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p '$remote_dir' '$static_stage/dist' '$static_stage/releases'"
+echo "Saving the current Compose and Caddy configuration as rollback point $deployment_id."
+ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p '$remote_dir/.deploy-backups/$deployment_id' && for file in compose.yaml Caddyfile; do if [ -f '$remote_dir/'\$file ]; then cp -a '$remote_dir/'\$file '$remote_dir/.deploy-backups/$deployment_id/'\$file; else touch '$remote_dir/.deploy-backups/$deployment_id/'\$file.missing; fi; done"
 rsync -az \
   -e "ssh -p $ssh_port -o ConnectTimeout=8" \
   --exclude='.env' \
   --exclude='node_modules/' \
   --exclude='.git/' \
+  --exclude='.deploy-backups/' \
   --exclude='*.log' \
   "$service_dir/" "$target:$remote_dir/"
 
-echo "Publishing frontend files to /var/www/nimbus-console/dist."
-ssh -p "$ssh_port" -o ConnectTimeout=8 "$target" "mkdir -p /var/www/nimbus-console/dist /var/www/nimbus-console/releases"
+echo "Uploading the frontend and release to a staging directory."
 rsync -az \
   -e "ssh -p $ssh_port -o ConnectTimeout=8" \
-  "$project_dir/dist/" "$target:/var/www/nimbus-console/dist/"
-echo "Publishing the macOS arm64 release asset to the server."
+  "$project_dir/dist/" "$target:$static_stage/dist/"
 rsync -az \
   -e "ssh -p $ssh_port -o ConnectTimeout=8" \
-  "$release_path" "$target:/var/www/nimbus-console/releases/"
+  "$release_path" "$release_checksum_path" "$target:$static_stage/releases/"
 
 echo "Preparing the remote environment file (existing secrets are preserved)."
 ssh -p "$ssh_port" -t "$target" "cd '$remote_dir' && if [ ! -f .env ]; then cp deploy.env.example .env && chmod 600 .env && vi .env; fi"
 
-echo "Applying the Nimbus API migrations and starting the API."
-ssh -p "$ssh_port" "$target" 'bash -s' <<'REMOTE'
+echo "Applying migrations, replacing API and Caddy, and checking HTTPS health."
+ssh -p "$ssh_port" "$target" 'bash -s' -- "$deployment_id" "$desktop_version" "$release_sha256" "$release_asset" <<'REMOTE'
 set -euo pipefail
+deployment_id="$1"
+desktop_version="$2"
+release_sha256="$3"
+release_asset="$4"
 cd /opt/nimbus-api
+backup_dir="/opt/nimbus-api/.deploy-backups/$deployment_id"
+static_root="/var/www/nimbus-console"
+static_backup="$static_root/.deploy-backups/$deployment_id"
+static_stage="$static_root/.deploy-staging/$deployment_id"
+release_checksum="$release_asset.sha256"
+mkdir -p "$static_backup" "$static_root/releases"
+if [[ -f .env ]]; then cp -a .env "$backup_dir/.env"; else touch "$backup_dir/.env.missing"; fi
+old_container="$(docker ps --filter label=com.docker.compose.project=nimbus-api --filter label=com.docker.compose.service=api --format '{{.ID}}' | head -n 1)"
+old_image=""
+if [[ -n "$old_container" ]]; then
+  old_image="$(docker inspect --format '{{.Image}}' "$old_container")"
+  docker image tag "$old_image" "nimbus-api-api:rollback-$deployment_id"
+fi
+restore_previous_deployment() {
+  local status=$?
+  if [[ "$status" -eq 0 ]]; then return; fi
+  echo "Deployment failed; restoring the saved Compose/Caddy config and previous API image." >&2
+  for file in compose.yaml Caddyfile; do
+    if [[ -f "$backup_dir/$file" ]]; then cp -a "$backup_dir/$file" "/opt/nimbus-api/$file";
+    elif [[ -f "$backup_dir/$file.missing" ]]; then rm -f "/opt/nimbus-api/$file"; fi
+  done
+  if [[ -f "$backup_dir/.env" ]]; then cp -a "$backup_dir/.env" /opt/nimbus-api/.env;
+  elif [[ -f "$backup_dir/.env.missing" ]]; then rm -f /opt/nimbus-api/.env; fi
+  if [[ -d "$static_backup/dist" ]]; then rm -rf "$static_root/dist"; mv "$static_backup/dist" "$static_root/dist";
+  elif [[ -f "$static_backup/dist.missing" ]]; then rm -rf "$static_root/dist"; fi
+  for file in "$release_asset" "$release_checksum"; do
+    if [[ -f "$static_backup/$file" ]]; then rm -f "$static_root/releases/$file"; mv "$static_backup/$file" "$static_root/releases/$file";
+    elif [[ -f "$static_backup/$file.missing" ]]; then rm -f "$static_root/releases/$file"; fi
+  done
+  rm -rf "$static_stage"
+  if docker image inspect "nimbus-api-api:rollback-$deployment_id" >/dev/null 2>&1; then
+    docker image tag "nimbus-api-api:rollback-$deployment_id" nimbus-api-api:latest
+  fi
+  if docker compose config --quiet; then docker compose up -d --force-recreate api caddy || true; fi
+  docker compose ps || true
+  exit "$status"
+}
+trap restore_previous_deployment EXIT
+for required in "$static_stage/dist/index.html" "$static_stage/releases/$release_asset" "$static_stage/releases/$release_checksum"; do
+  [[ -f "$required" ]] || { echo "Missing staged deployment file: $required" >&2; exit 1; }
+done
+set_compose_value() {
+  local key="$1" value="$2" temp_file
+  temp_file="$(mktemp)"
+  awk -v key="$key" -v value="$value" 'BEGIN { found = 0 } index($0, key "=") == 1 { if (!found) print key "=" value; found = 1; next } { print } END { if (!found) print key "=" value }' .env > "$temp_file"
+  chmod 600 "$temp_file"
+  mv "$temp_file" .env
+}
+set_compose_value NIMBUS_APP_VERSION "$desktop_version"
+set_compose_value NIMBUS_APP_SHA256 "$release_sha256"
+if [[ -d "$static_root/dist" ]]; then mv "$static_root/dist" "$static_backup/dist"; else touch "$static_backup/dist.missing"; fi
+mv "$static_stage/dist" "$static_root/dist"
+for file in "$release_asset" "$release_checksum"; do
+  if [[ -f "$static_root/releases/$file" ]]; then mv "$static_root/releases/$file" "$static_backup/$file"; else touch "$static_backup/$file.missing"; fi
+  mv "$static_stage/releases/$file" "$static_root/releases/$file"
+done
 docker compose config --quiet
 docker compose up -d db
 apply_migration() {
@@ -117,12 +184,19 @@ email_verified_column_present="$(db_query "SELECT EXISTS (SELECT 1 FROM informat
 if [[ "$email_verified_column_present" != "t" ]]; then
   apply_migration 012_email_verification.sql
 fi
+apply_migration 013_session_security.sql
 docker compose build api
 docker compose up -d api
+docker compose up -d --force-recreate caddy
+docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+PUBLIC_HOST="$(awk -F= '$1==\"NIMBUS_PUBLIC_HOST\" {print $2; exit}' .env)"
+ready=false
+for attempt in $(seq 1 24); do
+  if curl --silent --show-error --fail --resolve "$PUBLIC_HOST:443:127.0.0.1" "https://$PUBLIC_HOST/health" >/dev/null; then ready=true; break; fi
+  sleep 5
+done
+if [[ "$ready" != true ]]; then docker compose ps; docker compose logs --tail 40 api caddy; exit 1; fi
+echo "Deployment $deployment_id is healthy: https://$PUBLIC_HOST"
+rm -rf "$static_stage"
+trap - EXIT
 REMOTE
-
-echo "Recreating Caddy so its read-only bind mount picks up the versioned Caddyfile."
-ssh -p "$ssh_port" "$target" "cd '$remote_dir' && docker compose up -d --force-recreate caddy && docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
-
-echo "Waiting for HTTPS health check."
-ssh -p "$ssh_port" "$target" "cd '$remote_dir' && PUBLIC_HOST=\$(awk -F= '\$1==\"NIMBUS_PUBLIC_HOST\" {print \$2; exit}' .env) && for attempt in \$(seq 1 24); do if curl --silent --show-error --fail --resolve \"\$PUBLIC_HOST:443:127.0.0.1\" \"https://\$PUBLIC_HOST/health\" >/dev/null; then echo \"Nimbus API is ready: https://\$PUBLIC_HOST\"; exit 0; fi; sleep 5; done; docker compose ps; docker compose logs --tail 40 api caddy; exit 1"

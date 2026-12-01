@@ -13,8 +13,7 @@ ALTER TABLE nimbus_sessions
 
 -- Index for cleaning up inactive sessions
 CREATE INDEX IF NOT EXISTS nimbus_sessions_last_activity_idx 
-  ON nimbus_sessions (last_activity_at) 
-  WHERE expires_at > now();
+  ON nimbus_sessions (last_activity_at);
 
 -- Index for user session management
 CREATE INDEX IF NOT EXISTS nimbus_sessions_user_created_idx 

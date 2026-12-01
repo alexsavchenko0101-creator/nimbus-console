@@ -555,14 +555,14 @@ app.get('/api/projects/:projectId/generated-image/:filename', guardLocal, async 
   } catch { res.status(404).end(); }
 });
 app.get('/api/account/status', guardLocal, async (_req, res) => {
-  if (!nimbusApiBase || !nimbusAccessToken) return res.json({ user: null });
+  if (!nimbusApiBase || !nimbusAccessToken) return res.json({ user: null, status: 'signed_out' });
   try {
     const response = await fetch(`${nimbusApiBase}/v1/me`, { headers: { Authorization: `Bearer ${nimbusAccessToken}` }, signal: AbortSignal.timeout(15_000) });
-    if (response.status === 401) { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); return res.json({ user: null }); }
-    if (!response.ok) return res.status(502).json({ error: 'Не удалось проверить аккаунт Nimbus.' });
+    if (response.status === 401) { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); return res.json({ user: null, status: 'signed_out' }); }
+    if (!response.ok) return res.json({ user: nimbusUser, status: 'offline', message: 'Nimbus API временно недоступен. Чаты и локальные проекты сохранены.' });
     const payload = await response.json(); nimbusUser = payload.user || null;
-    res.json({ user: nimbusUser });
-  } catch { res.status(502).json({ error: 'Не удалось подключиться к Nimbus API. Проверьте интернет и повторите попытку.' }); }
+    res.json({ user: nimbusUser, status: 'online' });
+  } catch { res.json({ user: nimbusUser, status: 'offline', message: 'Нет связи с Nimbus API. Проверьте подключение и повторите попытку.' }); }
 });
 app.get('/api/gateway/status', guardLocal, (_req, res) => res.json({ provider: 'APINET через Nimbus', configured: Boolean(nimbusApiBase && nimbusAccessToken && nimbusUser), account: nimbusUser }));
 function mapNimbusModel(item) {
@@ -685,6 +685,10 @@ app.post('/api/internal/nimbus-session', async (req, res) => {
   if (!process.env.NIMBUS_CONTROL_TOKEN || req.get('X-Nimbus-Control') !== process.env.NIMBUS_CONTROL_TOKEN) return res.status(403).json({ error: 'Local control token required.' });
   const apiBase = typeof req.body?.apiBase === 'string' ? req.body.apiBase.trim() : '';
   const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
+  const cached = req.body?.user;
+  const cachedUser = cached && typeof cached === 'object' && /^[a-f0-9-]{36}$/i.test(cached.id || '')
+    ? { id: cached.id, email: typeof cached.email === 'string' ? cached.email.slice(0, 254) : '', role: ['owner', 'user'].includes(cached.role) ? cached.role : 'user', balance: cached.balance && typeof cached.balance === 'object' ? cached.balance : undefined }
+    : null;
   if (!apiBase && !accessToken) { if (nimbusAccessToken) closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; nimbusModelsCache = { expiresAt: 0, data: [] }; nimbusImageModelsCache = { expiresAt: 0, data: [] }; await setAccountScope(); return res.json({ configured: false }); }
   let parsed;
   try { parsed = new URL(apiBase); } catch { return res.status(400).json({ error: 'Некорректный адрес Nimbus API.' }); }
@@ -694,7 +698,12 @@ app.post('/api/internal/nimbus-session', async (req, res) => {
   nimbusApiBase = parsed.origin; nimbusAccessToken = accessToken; nimbusModelsCache = { expiresAt: 0, data: [] }; nimbusImageModelsCache = { expiresAt: 0, data: [] };
   try {
     const response = await fetch(`${nimbusApiBase}/v1/me`, { headers: { Authorization: `Bearer ${nimbusAccessToken}` }, signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); return res.status(401).json({ error: 'Сессия Nimbus недействительна.' }); }
+    if (response.status === 401) { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); return res.status(401).json({ error: 'Сессия Nimbus недействительна.' }); }
+    if (!response.ok) {
+      nimbusUser = cachedUser || nimbusUser;
+      await setAccountScope(nimbusUser?.id || '');
+      return res.json({ configured: true, status: 'offline', user: nimbusUser });
+    }
     const nextUser = (await response.json()).user || null;
     if (nimbusUser?.id && nimbusUser.id !== nextUser?.id) closeUserWorkspaceProcesses();
     nimbusUser = nextUser;
@@ -710,7 +719,11 @@ app.post('/api/internal/nimbus-session', async (req, res) => {
     });
 
     res.json({ configured: true });
-  } catch { closeUserWorkspaceProcesses(); nimbusApiBase = ''; nimbusAccessToken = ''; nimbusUser = null; await setAccountScope(); res.status(502).json({ error: 'Не удалось подключиться к Nimbus API.' }); }
+  } catch {
+    nimbusUser = cachedUser || nimbusUser;
+    await setAccountScope(nimbusUser?.id || '');
+    res.json({ configured: true, status: 'offline', user: nimbusUser });
+  }
 });
 app.post('/api/internal/mcp-config', async (req, res) => {
   if (!process.env.NIMBUS_CONTROL_TOKEN || req.get('X-Nimbus-Control') !== process.env.NIMBUS_CONTROL_TOKEN) return res.status(403).json({ error: 'Local control token required.' });
@@ -1782,9 +1795,12 @@ async function compactLocalAgentContext(record, signal, options = {}) {
   if (!summary) summary = makeFallbackContextSummary(discarded);
   summary = summary.slice(0, 12_000);
   record.chat.apiMessages = [{ role: 'user', content: `${CONTEXT_SUMMARY_PREFIX}\n${summary}` }, ...recent];
+  record.chat.contextSummary = summary;
+  record.chat.contextSummaryMeta = { archivedMessages: discarded.length, estimatedBefore: estimatedTokens, estimatedAfter: estimateContextTokens(record.chat.apiMessages, system, tools), updatedAt: Date.now() };
   record.chat.updatedAt = Date.now();
   scheduleChatSave();
   saveChatTurn(record);
+  sendChatRecord(record, { type: 'context-summary', summary, meta: record.chat.contextSummaryMeta });
   sendChatRecord(record, { type: 'status', text: 'Контекст сохранён. Продолжаю в этом чате…' });
   return true;
 }
@@ -1792,22 +1808,40 @@ async function compactLocalAgentContext(record, signal, options = {}) {
 async function readApinetMessage(record, signal, options = {}) {
   if (!nimbusApiBase || !nimbusAccessToken) throw new Error('Войдите в аккаунт Nimbus, чтобы использовать модели.');
   const tools = options.tools || await composeLocalAgentTools(record);
-  const response = await fetch(`${nimbusApiBase}/v1/messages`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${nimbusAccessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: record.chat.model, max_tokens: Math.max(1, Math.min(8192, Number(options.maxTokens) || 8192)), stream: true,
-      system: localAgentSystem(record, options),
-      tools, messages: options.messages ?? record.chat.apiMessages ?? [] }),
-    signal
-  });
+  let response;
+  try {
+    response = await fetch(`${nimbusApiBase}/v1/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${nimbusAccessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: record.chat.model, max_tokens: Math.max(1, Math.min(8192, Number(options.maxTokens) || 8192)), stream: true,
+        system: localAgentSystem(record, options),
+        tools, messages: options.messages ?? record.chat.apiMessages ?? [] }),
+      signal
+    });
+  } catch (cause) {
+    const error = new Error('Не удалось связаться с Nimbus API. Статус запроса неизвестен; проверьте баланс перед повтором.', { cause });
+    Object.assign(error, { code: 'NIMBUS_CONNECTION_OUTCOME_UNKNOWN', retryable: false, billingStatus: 'unknown' });
+    throw error;
+  }
   if (!response.ok) {
     let detail = '';
+    let metadata = {};
     try {
       const payload = await response.json();
       detail = typeof payload?.error === 'string' ? payload.error : '';
+      metadata = {
+        code: typeof payload?.code === 'string' ? payload.code : undefined,
+        retryable: payload?.retryable === true,
+        billingStatus: ['released', 'unknown'].includes(payload?.billingStatus) ? payload.billingStatus : undefined,
+        requestId: typeof payload?.requestId === 'string' ? payload.requestId : undefined,
+        upstreamStatus: Number.isInteger(payload?.upstreamStatus) ? payload.upstreamStatus : undefined
+      };
     } catch { /* Ignore non-JSON errors from the hosted API. */ }
-    if (response.status === 402) throw new Error(detail || 'Недостаточно средств на балансе Nimbus. Пополните его в личном кабинете.');
-    throw new Error(detail || `Не удалось выполнить запрос к модели (код ${response.status}).`);
+    const error = new Error(detail || (response.status === 402
+      ? 'Недостаточно средств на балансе Nimbus. Пополните его в личном кабинете.'
+      : `Не удалось выполнить запрос к модели (код ${response.status}).`));
+    Object.assign(error, { httpStatus: response.status, ...metadata });
+    throw error;
   }
   const reader = response.body?.getReader();
   if (!reader) throw new Error('APINET did not return a streaming response.');
@@ -1871,7 +1905,7 @@ async function readApinetMessage(record, signal, options = {}) {
   return { blocks, stopReason, usage };
 }
 
-async function startLocalAgentTurn(record, userText, images = []) {
+async function startLocalAgentTurn(record, userText, images = [], isRetry = false) {
   const controller = new AbortController();
   record.abortController = controller;
   record.chat.apiMessages ||= [];
@@ -1882,6 +1916,14 @@ async function startLocalAgentTurn(record, userText, images = []) {
     content.push({ type: 'image', source: { type: 'base64', media_type: `image/${match[1]}`, data: match[2] } });
   }
   content.push({ type: 'text', text: userText || 'Проанализируй прикреплённое изображение.' });
+  if (isRetry) {
+    const lastIndex = record.chat.apiMessages.length - 1;
+    const last = record.chat.apiMessages[lastIndex];
+    const lastText = Array.isArray(last?.content)
+      ? last.content.find(block => block?.type === 'text')?.text
+      : last?.content;
+    if (last?.role === 'user' && lastText === (userText || 'Проанализируй прикреплённое изображение.')) record.chat.apiMessages.pop();
+  }
   record.chat.apiMessages.push({ role: 'user', content });
   scheduleChatSave();
   let failed = false;
@@ -1952,7 +1994,16 @@ async function startLocalAgentTurn(record, userText, images = []) {
   } catch (error) {
     failed = !controller.signal.aborted;
     if (controller.signal.aborted) sendChatRecord(record, { type: 'done', messageId: record.currentAssistantMessageId, stopped: true });
-    else sendChatRecord(record, { type: 'error', message: error.message, messageId: record.currentAssistantMessageId });
+    else {
+      const retryable = error.retryable === true && error.billingStatus === 'released' && Boolean(record.activeTurn);
+      record.retryableTurn = retryable ? { ...record.activeTurn } : null;
+      sendChatRecord(record, {
+        type: 'error', message: error.message, messageId: record.currentAssistantMessageId,
+        userMessageId: record.currentUserMessageId,
+        code: error.code || null, retryable, billingStatus: error.billingStatus || 'unknown',
+        requestId: error.requestId || null, upstreamStatus: error.upstreamStatus || null
+      });
+    }
   } finally {
     record.abortController = null;
     record.currentCommand = null;
@@ -1963,6 +2014,7 @@ async function startLocalAgentTurn(record, userText, images = []) {
     saveChatTurn(record);
     record.currentAssistantMessageId = null;
     record.currentUserMessageId = null;
+    record.activeTurn = null;
   }
 }
 
@@ -2499,12 +2551,45 @@ chatWss.on('connection', ws => {
       return;
     }
     if (!record) return send({ type: 'error', message: 'Сначала подключитесь к проекту.' });
+    if (message.type === 'set-context-summary' && record.local && record.ready) {
+      const summary = typeof message.summary === 'string' ? message.summary.trim() : '';
+      if (!summary || summary.length > 12_000) return send({ type: 'error', message: 'Выжимка должна содержать от 1 до 12 000 символов.' });
+      record.chat.contextSummary = summary;
+      const summaryMessage = record.chat.apiMessages?.find(item => item?.role === 'user' && typeof item.content === 'string' && item.content.startsWith(CONTEXT_SUMMARY_PREFIX));
+      if (summaryMessage) summaryMessage.content = `${CONTEXT_SUMMARY_PREFIX}\n${summary}`;
+      else record.chat.apiMessages = [{ role: 'user', content: `${CONTEXT_SUMMARY_PREFIX}\n${summary}` }, ...(record.chat.apiMessages || [])];
+      record.chat.contextSummaryMeta = { ...(record.chat.contextSummaryMeta || {}), editedAt: Date.now() };
+      record.chat.updatedAt = Date.now();
+      scheduleChatSave();
+      saveChatTurn(record);
+      send({ type: 'context-summary-updated', summary, meta: record.chat.contextSummaryMeta });
+      return;
+    }
     if (message.type === 'auth' && record.child && record.awaitingPassword) {
       const password = typeof message.password === 'string' ? message.password : '';
       if (!password || password.length > 1024 || /[\0\r\n]/.test(password)) return send({ type: 'error', message: 'Введите корректный пароль SSH.' });
       record.awaitingPassword = false;
       record.authBuffer = '';
       record.child.write(`${password}\r`);
+      return;
+    }
+    if (message.type === 'retry' && record.local && record.ready) {
+      const turn = record.retryableTurn;
+      if (record.busy) return send({ type: 'error', message: 'Дождитесь завершения текущего ответа.' });
+      if (!turn || message.userMessageId !== turn.userMessageId || message.assistantMessageId !== turn.assistantMessageId) return send({ type: 'error', message: 'Этот запрос нельзя безопасно повторить. Отправьте его ещё раз после проверки баланса.' });
+      const userMessage = record.chat.messages.find(item => item.id === turn.userMessageId && item.role === 'user');
+      const assistantMessage = record.chat.messages.find(item => item.id === turn.assistantMessageId && item.role === 'assistant');
+      if (!userMessage || !assistantMessage) return send({ type: 'error', message: 'Исходное сообщение больше недоступно для повтора.' });
+      assistantMessage.content = '';
+      assistantMessage.status = 'streaming';
+      record.currentUserMessageId = turn.userMessageId;
+      record.currentAssistantMessageId = turn.assistantMessageId;
+      record.activeTurn = { ...turn };
+      record.retryableTurn = null;
+      record.busy = true;
+      send({ type: 'turn-start', userMessageId: turn.userMessageId, assistantMessageId: turn.assistantMessageId, retry: true });
+      saveChatTurn(record, true);
+      void startLocalAgentTurn(record, turn.text, turn.images, true);
       return;
     }
     if (message.type === 'prompt' && (record.local || record.child) && record.ready) {
@@ -2523,6 +2608,8 @@ chatWss.on('connection', ws => {
       record.currentUserMessageId = userMessageId;
       record.currentAssistantMessageId = assistantMessageId;
       record.busy = true;
+      record.retryableTurn = null;
+      record.activeTurn = record.local ? { userMessageId, assistantMessageId, text: message.text, images: Array.isArray(message.images) ? message.images.slice(0, 4) : [] } : null;
       if (!record.local) record.child.write(`${JSON.stringify({
         type: 'prompt', text: message.text, turnId: message.turnId || randomUUID(),
         sessionId: record.chat.remoteSessionId || record.chat.id,
