@@ -28,6 +28,10 @@
 		reverse_proxy api:8080
 	}
 
+	handle /api/gateway/app-version {
+		reverse_proxy api:8080
+	}
+
 	handle /v1/* {
 		reverse_proxy api:8080 {
 			flush_interval -1
