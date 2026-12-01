@@ -1189,16 +1189,14 @@ function App() {
   };
 
   const chatProfile = activeChat ? profiles.find(profile => profile.id === activeChat.profileId) || selected : selectedProject ? profiles.find(profile => profile.id === selectedProject.serverId) : selected;
-  const workspaceProfile = selectedProject ? profiles.find(profile => profile.id === selectedProject.serverId) || null : selected;
-  const claudeReady = Boolean(workspaceProfile?.claudeInstalled && workspaceProfile?.claudeAuthenticated);
   const localProject = selectedProject?.mode === 'local';
   const activeChatProjectExists = Boolean(activeChat?.projectId && projects.some(project => project.id === activeChat.projectId));
   const unassignedChatActive = Boolean(activeChat && !activeChatProjectExists);
   const gatewayChat = Boolean(!selectedProject && unassignedChatActive);
   const ownerBalanceCheckDisabled = account?.role === 'owner' && account.balance?.source === 'apinet-disabled';
   const gatewayChatReady = gatewayConfigured && (ownerBalanceCheckDisabled || Number(account?.balance?.amountKopecks) > 0);
-  const workspaceReady = localProject || gatewayChat ? gatewayChatReady : claudeReady;
-  const gatewayModelCatalog = localProject || gatewayChat;
+  const workspaceReady = selectedProject || gatewayChat ? gatewayChatReady : false;
+  const gatewayModelCatalog = Boolean(selectedProject) || gatewayChat;
   const defaultModel = gatewayModels.find(model => model.id === 'claude-sonnet-5-5' && model.enabled)?.id || gatewayModels.find(model => model.enabled)?.id || 'claude-sonnet-5-5';
   const visibleModels = (gatewayModelCatalog ? gatewayModels : [
     { id: 'sonnet', name: 'Sonnet', provider: 'Claude Code' },
@@ -1213,7 +1211,7 @@ function App() {
   }, new Map())].sort(([left], [right]) => left.localeCompare(right, 'ru'));
   const selectedModel = visibleModels.find(model => model.id === (activeChat?.model || defaultModel)) ||
     gatewayModels.find(model => model.id === (activeChat?.model || defaultModel)) ||
-    { id: activeChat?.model || defaultModel, name: activeChat?.model || defaultModel };
+    { id: gatewayModelCatalog ? defaultModel : activeChat?.model || defaultModel, name: gatewayModelCatalog ? defaultModel : activeChat?.model || defaultModel };
 
   useEffect(() => {
     let mounted = true;
@@ -2000,7 +1998,7 @@ function App() {
 
   const createChat = async (project = selectedProject) => {
     try {
-      const chat = await api('/api/chats', { method: 'POST', body: JSON.stringify({ projectId: project?.id || null, model: project ? (project.mode === 'local' ? defaultModel : 'sonnet') : defaultModel }) });
+      const chat = await api('/api/chats', { method: 'POST', body: JSON.stringify({ projectId: project?.id || null, model: defaultModel }) });
       const initializedChat = { ...chat, messages: chat.messages || [] };
       setChats(current => [initializedChat, ...current]);
       setSelectedProjectId(project?.id || null); if (project?.serverId) setSelectedId(project.serverId); setActiveChatId(chat.id);
@@ -2066,11 +2064,13 @@ function App() {
       let message; try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'ready') {
         setChatStatus('connected'); setChatActivity('');
+        if (typeof message.model === 'string') updateChat(chat.id, { model: message.model });
         if (message.busy) setChatBusy(true);
         const queued = pendingChatPromptRef.current;
         if (queued?.chatId === chat.id) {
           pendingChatPromptRef.current = null;
-          dispatchChatPrompt(chats.find(item => item.id === chat.id) || chat, queued.text, queued.images);
+          const queuedChat = chats.find(item => item.id === chat.id) || chat;
+          dispatchChatPrompt(typeof message.model === 'string' ? { ...queuedChat, model: message.model } : queuedChat, queued.text, queued.images);
         }
       } else if (message.type === 'session') {
         updateChat(chat.id, { remoteSessionId: message.sessionId, model: chat.model || 'sonnet' });
@@ -2092,7 +2092,7 @@ function App() {
         setContextSummarySaving(false);
         setContextSummaryError('');
       } else if (message.type === 'approval-required') {
-        setToolApproval({ approvalId: message.approvalId, input: message.input || {}, kind: message.kind || 'command', label: message.label || '' });
+        setToolApproval({ approvalId: message.approvalId, input: message.input || {}, kind: message.kind || 'command', label: message.label || '', remote: Boolean(message.remote), target: message.target || '' });
         setChatActivity('Ожидает вашего подтверждения');
       } else if (message.type === 'status' || message.type === 'notice') {
         setChatActivity(message.text || 'Claude Code выполняет запрос…');
@@ -2106,10 +2106,10 @@ function App() {
         setChatAuthPassword(''); setChatAuthPrompt({ chatId: chat.id, prompt: message.prompt || 'Пароль SSH' });
       } else if (message.type === 'error') {
         setChatError(message.message || 'Не удалось выполнить запрос.'); setChatBusy(false); setChatActivity(''); setChatStatus('error');
-        setRetryableTurn(message.retryable === true && message.billingStatus === 'released' && (!project || project.mode === 'local')
+        setRetryableTurn(message.retryable === true && message.billingStatus === 'released'
           ? { chatId: chat.id, userMessageId: message.userMessageId, assistantMessageId: message.messageId }
           : null);
-        if (!project || project.mode === 'local') api('/api/account/status').then(payload => { if (payload.user) setAccount(payload.user); }).catch(() => {});
+        if (!project || project.mode === 'local' || project.mode === 'remote') api('/api/account/status').then(payload => { if (payload.user) setAccount(payload.user); }).catch(() => {});
         if (message.messageId) updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, status: item.content ? 'incomplete' : 'error' } : item) }));
       } else if (message.type === 'connection-closed') {
         setChatStatus('disconnected'); setChatBusy(false); setChatActivity('');
@@ -2168,13 +2168,36 @@ function App() {
     setChatInput('');
     setChatImages([]);
 
-    if (selectedProject?.mode === 'local' || gatewayChat) {
+    if (selectedProject || gatewayChat) {
       if (!gatewayConfigured || (!ownerBalanceCheckDisabled && Number(account?.balance?.amountKopecks) <= 0)) { setAccountModal(true); return; }
 
       let chat = activeChat;
       if (!chat || (selectedProject ? chat.projectId !== selectedProject.id : chat.projectId)) {
         chat = await createChat(selectedProject || null);
         if (!chat) return;
+      }
+
+      if (selectedProject?.mode === 'remote') {
+        const socket = chatSocketRef.current;
+        if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.OPEN) {
+          dispatchChatPrompt(chat, promptText, images);
+          return;
+        }
+        if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.CONNECTING) {
+          pendingChatPromptRef.current = { chatId: chat.id, text: promptText, images };
+          setChatBusy(true);
+          setChatActivity('Подключаемся к серверу по SSH…');
+          return;
+        }
+        const profile = profiles.find(item => item.id === chat.profileId) || profiles.find(item => item.id === selectedProject.serverId);
+        if (!profile) { setChatError('У проекта не найден сервер. Измените настройки проекта.'); return; }
+        if (needsProxyPassword(profile)) {
+          setChatCredentialsPrompt({ chat, text: promptText, images, profile });
+          setChatCredentials({ proxyPassword: '', claudeProxyPassword: '' });
+          return;
+        }
+        connectChat(chat, { text: promptText, images });
+        return;
       }
 
       const socket = chatSocketRef.current;
@@ -2185,38 +2208,7 @@ function App() {
       }
       return;
     }
-    const projectProfile = selectedProject && profiles.find(item => item.id === selectedProject.serverId);
-    if (projectProfile && (!projectProfile.claudeInstalled || !projectProfile.claudeAuthenticated)) {
-      startServerSetup(projectProfile, projectProfile.claudeInstalled ? 'login' : 'install');
-      return;
-    }
-    if (!selectedProject) { setChatError('Сначала создайте проект и укажите папку на сервере.'); setProjectModal({}); return; }
-
-    let chat = activeChat;
-    if (!chat || chat.projectId !== selectedProject.id) {
-      chat = await createChat(selectedProject);
-      if (!chat) return;
-    }
-
-    const socket = chatSocketRef.current;
-    if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.OPEN) {
-      dispatchChatPrompt(chat, promptText, images);
-      return;
-    }
-    if (chatSocketIdRef.current === chat.id && socket?.readyState === WebSocket.CONNECTING) {
-      pendingChatPromptRef.current = { chatId: chat.id, text: promptText, images };
-      setChatBusy(true);
-      setChatActivity('Подключаемся к серверу…');
-      return;
-    }
-    const profile = profiles.find(item => item.id === chat.profileId) || profiles.find(item => item.id === selectedProject.serverId);
-    if (!profile) { setChatError('У проекта не найден сервер. Измените настройки проекта.'); return; }
-    if (needsProxyPassword(profile) || profile.claudeProxyUsername) {
-      setChatCredentialsPrompt({ chat, text: promptText, images, profile });
-      setChatCredentials({ proxyPassword: '', claudeProxyPassword: '' });
-      return;
-    }
-    connectChat(chat, { text: promptText, images });
+    setChatError('Сначала создайте проект или чат без проекта.');
   };
 
   const approveTool = approved => {
@@ -2375,9 +2367,8 @@ function App() {
     </aside>
 
     <main className="main-content chat-main">
-      {(selectedProject?.mode !== 'local' && selectedProject || workspaceProfile && !claudeReady) && <div className="workspace-quick-actions">
-        {selectedProject && selectedProject.mode !== 'local' && <button className={`toolbar-icon ${showFiles ? 'toolbar-icon-active' : ''}`} onClick={() => setShowFiles(value => !value)} title="Файлы проекта" aria-label="Файлы проекта"><Icon name="file" size={17}/></button>}
-        {workspaceProfile && !claudeReady && <button className="toolbar-icon" onClick={() => startServerSetup(workspaceProfile, workspaceProfile.claudeInstalled ? 'login' : 'install')} title="Настроить Claude" aria-label="Настроить Claude"><Icon name="spark" size={16}/></button>}
+      {selectedProject?.mode === 'remote' && <div className="workspace-quick-actions">
+        <button className={`toolbar-icon ${showFiles ? 'toolbar-icon-active' : ''}`} onClick={() => setShowFiles(value => !value)} title="Файлы проекта" aria-label="Файлы проекта"><Icon name="file" size={17}/></button>
         {selected && selectedProject?.mode !== 'local' && <button className="toolbar-icon server-settings-button" onClick={() => setModal(selected)} title="Настройки сервера" aria-label="Настройки сервера"><Icon name="route" size={16}/></button>}
       </div>}
       <div className="chat-workspace">
@@ -2401,7 +2392,7 @@ function App() {
             </div> : <div className="welcome-state chat-welcome">
               <div className="welcome-mark"><NimbusLogo /></div>
               <div className="eyebrow">{selectedProject ? <>{selectedProject.name} <span>·</span> {selectedProject.path}</> : 'NIMBUS · БЕЗ ПРОЕКТА'}</div><h1>{selectedProject ? 'О чём поработаем?' : 'Что обсудим?'}</h1>
-              <p>{!selectedProject ? 'Чат работает через модельный шлюз Nimbus. Здесь доступны текст и изображения; файлы проекта и инструменты не подключены.' : localProject ? 'Nimbus будет работать с файлами проекта на этом Mac. Запросы к модели проходят через Nimbus API.' : 'Claude Code подключится к проекту и сможет читать и изменять файлы в его папке.'}</p>
+              <p>{!selectedProject ? 'Чат работает через модельный шлюз Nimbus. Здесь доступны текст и изображения; файлы проекта и инструменты не подключены.' : localProject ? 'Nimbus будет работать с файлами проекта на этом Mac. Запросы к модели проходят через Nimbus API.' : 'Nimbus подключится к серверу по SSH и сможет читать и изменять файлы проекта. Команды на сервере выполняются после вашего подтверждения.'}</p>
               <div className="prompt-suggestions">
                 {(selectedProject ? [['Обзор проекта', 'Изучи структуру проекта и кратко расскажи, как здесь всё устроено.'], ['Найти задачу', 'Посмотри на проект и предложи три полезных улучшения. Пока ничего не меняй.'], ['Проверить код', 'Проведи обзор кода на ошибки и потенциальные проблемы.']] : [['Объяснить тему', 'Объясни эту тему простыми словами и приведи пример.'], ['Придумать идеи', 'Помоги придумать несколько вариантов и сравнить их.'], ['Составить план', 'Помоги составить понятный план для моей задачи.']]).map(([label, prompt]) => <button key={label} onClick={() => setChatInput(prompt)}><span>{label}</span><Icon name="arrow" size={14}/></button>)}
               </div>
@@ -2501,7 +2492,7 @@ function App() {
       {contextSummaryError && <div className="background-job-error" role="alert">{contextSummaryError}</div>}
       <footer className="modal-foot"><span>{contextSummaryDraft.length.toLocaleString('ru-RU')} / 12 000</span><div><button className="button button-quiet" onClick={() => setContextSummaryOpen(false)}>Закрыть</button><button className="button button-primary" disabled={contextSummarySaving || !contextSummaryDraft.trim()} onClick={saveContextSummary}>{contextSummarySaving ? 'Сохраняем…' : 'Сохранить выжимку'}</button></div></footer>
     </section></div>}
-    {toolApproval && <div className="modal-scrim"><section className="modal tool-approval-modal" role="dialog" aria-modal="true" aria-labelledby="tool-approval-title"><header className="modal-head"><div><span className="eyebrow">NIMBUS · ТРЕБУЕТСЯ ВАШЕ РЕШЕНИЕ</span><h2 id="tool-approval-title">Подтвердить действие?</h2></div><button className="icon-button" onClick={() => approveTool(false)} aria-label="Отклонить"><Icon name="close"/></button></header><p className="field-note">{toolApproval.kind === 'command' ? 'Команда выполнится в папке проекта с правами вашей учётной записи Mac.' : toolApproval.kind === 'mcp' ? 'Запрос отправится подключённому MCP‑серверу. Проверьте имя инструмента и данные.' : 'Будут запущены исследовательские субагенты. Каждый делает дополнительные оплачиваемые запросы к модели Nimbus.'}</p><strong className="tool-approval-label">{toolApproval.label || toolApproval.tool}</strong><pre className="tool-approval-command">{toolApproval.kind === 'command' ? toolApproval.input.command : JSON.stringify(toolApproval.input, null, 2)}</pre><footer className="modal-foot"><span><Icon name="lock" size={15}/> Действие требует подтверждения</span><div><button className="button button-quiet" onClick={() => approveTool(false)}>Отклонить</button><button className="button button-primary" onClick={() => approveTool(true)}>Разрешить</button></div></footer></section></div>}
+    {toolApproval && <div className="modal-scrim"><section className="modal tool-approval-modal" role="dialog" aria-modal="true" aria-labelledby="tool-approval-title"><header className="modal-head"><div><span className="eyebrow">NIMBUS · ТРЕБУЕТСЯ ВАШЕ РЕШЕНИЕ</span><h2 id="tool-approval-title">Подтвердить действие?</h2></div><button className="icon-button" onClick={() => approveTool(false)} aria-label="Отклонить"><Icon name="close"/></button></header><p className="field-note">{toolApproval.kind === 'command' ? toolApproval.remote ? `Команда выполнится по SSH на сервере ${toolApproval.target}.` : 'Команда выполнится в папке проекта с правами вашей учётной записи Mac.' : toolApproval.kind === 'mcp' ? 'Запрос отправится подключённому MCP‑серверу. Проверьте имя инструмента и данные.' : 'Будут запущены исследовательские субагенты. Каждый делает дополнительные оплачиваемые запросы к модели Nimbus.'}</p><strong className="tool-approval-label">{toolApproval.label || toolApproval.tool}</strong><pre className="tool-approval-command">{toolApproval.kind === 'command' ? toolApproval.input.command : JSON.stringify(toolApproval.input, null, 2)}</pre><footer className="modal-foot"><span><Icon name="lock" size={15}/> Действие требует подтверждения</span><div><button className="button button-quiet" onClick={() => approveTool(false)}>Отклонить</button><button className="button button-primary" onClick={() => approveTool(true)}>Разрешить</button></div></footer></section></div>}
     {setupState && <div className="modal-scrim setup-scrim"><section className="modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-modal-title">
       <header className="modal-head"><div><span className="eyebrow">ПОДГОТОВКА СЕРВЕРА · {setupState.profile?.name || ''}</span><h2 id="setup-modal-title">{setupState.status === 'complete' ? 'Claude Code готов' : setupState.status === 'error' ? 'Не удалось завершить настройку' : 'Подключаем Claude Code'}</h2></div><button className="icon-button" onClick={cancelServerSetup} aria-label="Закрыть"><Icon name="close"/></button></header>
       <div className="setup-progress"><div className={setupState.phase === 'install' ? 'setup-progress-active' : 'setup-progress-done'}><i>{setupState.phase === 'install' && ['connecting','installing'].includes(setupState.status) ? <span className="spinner"/> : '1'}</i><span>Установка</span></div><b/><div className={setupState.phase === 'login' || setupState.status === 'complete' ? 'setup-progress-active' : ''}><i>{setupState.status === 'complete' ? '✓' : '2'}</i><span>Вход в аккаунт</span></div></div>
@@ -2520,8 +2511,7 @@ function App() {
       <header className="modal-head"><div><span className="eyebrow">ЗАЩИЩЁННОЕ ПОДКЛЮЧЕНИЕ</span><h2 id="chat-credentials-title">Доступ к прокси</h2></div><button className="icon-button" onClick={() => { setChatCredentialsPrompt(null); setChatInput(chatCredentialsPrompt.text); }} aria-label="Закрыть"><Icon name="close"/></button></header>
       <form onSubmit={submitChatCredentials}>
         {needsProxyPassword(chatCredentialsPrompt.profile) && <label className="field"><span>Пароль SSH-прокси · {chatCredentialsPrompt.profile.proxyUsername}</span><input autoFocus type="password" autoComplete="off" required value={chatCredentials.proxyPassword} onChange={event => setChatCredentials(current => ({ ...current, proxyPassword: event.target.value }))}/></label>}
-        {chatCredentialsPrompt.profile.claudeProxyUsername && <label className="field project-field"><span>Пароль HTTP-прокси Claude · {chatCredentialsPrompt.profile.claudeProxyUsername}</span><input autoFocus={!chatCredentialsPrompt.profile.proxyUsername} type="password" autoComplete="off" required value={chatCredentials.claudeProxyPassword} onChange={event => setChatCredentials(current => ({ ...current, claudeProxyPassword: event.target.value }))}/></label>}
-        <p className="field-note">Пароли запрашиваются только на время подключения и не сохраняются. SSH-прокси соединяет Mac с сервером; исходящий прокси Claude задаётся отдельно.</p>
+        <p className="field-note">Пароль нужен только для SSH-прокси на время подключения и не сохраняется.</p>
         <footer className="modal-foot"><span><Icon name="lock" size={15}/> Только на время подключения</span><div><button type="button" className="button button-quiet" onClick={() => { setChatCredentialsPrompt(null); setChatInput(chatCredentialsPrompt.text); }}>Отмена</button><button type="submit" className="button button-primary">Подключиться</button></div></footer>
       </form>
     </section></div>}

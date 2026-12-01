@@ -1,6 +1,6 @@
 {
   "name": "claude-remote-console",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "productName": "Nimbus Console",
   "main": "desktop/main.cjs",
   "private": true,
@@ -57,9 +57,12 @@
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "icon": "desktop/icon.icns",
-      "notarize": true
+      "notarize": false
     },
     "dmg": {
       "title": "Nimbus Console",
@@ -86,7 +89,7 @@
         "releaseType": "release"
       }
     ],
-    "forceCodeSigning": true
+    "forceCodeSigning": false
   },
   "devDependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

@@ -1,24 +1,44 @@
 import base64
 import json
 import os
+import re
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 
 ROOT = Path(os.path.expanduser(sys.argv[1])).resolve(strict=True)
 MAX_FILE_BYTES = 1_048_576
+IGNORED_DIRECTORIES = {".git", "node_modules", ".next", "dist", "build", "coverage", "vendor", ".turbo", ".venv", "venv", "target", "Pods", "DerivedData"}
+OUTPUT_LOCK = threading.Lock()
+COMMANDS = {}
+COMMANDS_LOCK = threading.Lock()
 
 
 def inside_root(path):
     return path == ROOT or ROOT in path.parents
 
 
+def sensitive_path(value):
+    for part in Path(str(value).replace("\\", "/")).parts:
+        lowered = part.lower()
+        if lowered == ".env" or (lowered.startswith(".env.") and lowered not in {".env.example", ".env.sample", ".env.template"}):
+            return True
+        if any(word in lowered for word in ("privatekey", "private_key", "credential", "secret")):
+            return True
+        if lowered.endswith((".pem", ".p12", ".pfx", ".key")) or lowered in {".ssh", ".aws", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}:
+            return True
+    return False
+
+
 def resolve_relative(value):
     value = value or "."
-    candidate = Path(value)
+    candidate = Path(str(value).replace("\\", "/"))
     if candidate.is_absolute() or ".." in candidate.parts:
         raise ValueError("The path must stay inside this project.")
     resolved = (ROOT / candidate).resolve(strict=True)
@@ -27,8 +47,129 @@ def resolve_relative(value):
     return resolved
 
 
+def resolve_safe_relative(value):
+    if sensitive_path(value):
+        raise ValueError("Nimbus protects environment files and private credentials from project tools.")
+    resolved = resolve_relative(value)
+    if sensitive_path(resolved.relative_to(ROOT).as_posix()):
+        raise ValueError("Nimbus protects environment files and private credentials from project tools.")
+    return resolved
+
+
 def reply(request_id, action, **fields):
-    print(json.dumps({"id": request_id, "action": action, **fields}, ensure_ascii=False), flush=True)
+    with OUTPUT_LOCK:
+        print(json.dumps({"id": request_id, "action": action, **fields}, ensure_ascii=False), flush=True)
+
+
+def resolve_write_target(value, create_parents=False):
+    relative = Path(str(value).replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts or not relative.name:
+        raise ValueError("Enter a file path inside this project.")
+    parent = ROOT
+    for part in relative.parts[:-1]:
+        candidate = parent / part
+        if candidate.exists() or candidate.is_symlink():
+            parent = candidate.resolve(strict=True)
+            if not inside_root(parent) or not parent.is_dir() or sensitive_path(parent.relative_to(ROOT).as_posix()):
+                raise ValueError("The destination must stay inside this project.")
+        elif create_parents:
+            candidate.mkdir()
+            parent = candidate.resolve(strict=True)
+            if not inside_root(parent) or sensitive_path(parent.relative_to(ROOT).as_posix()):
+                raise ValueError("The destination must stay inside this project.")
+        else:
+            raise ValueError("The parent folder is not available.")
+    destination = parent / relative.name
+    if destination.exists() or destination.is_symlink():
+        resolved = destination.resolve(strict=True)
+        if not inside_root(resolved) or resolved.is_dir():
+            raise ValueError("The destination must be a file inside this project.")
+    elif not inside_root(destination.resolve(strict=False)):
+        raise ValueError("The destination must stay inside this project.")
+    canonical_destination = destination.resolve(strict=False)
+    if sensitive_path(canonical_destination.relative_to(ROOT).as_posix()):
+        raise ValueError("Nimbus protects environment files and private credentials from edits.")
+    return destination
+
+
+def ensure_directory(value):
+    relative = Path(str(value).replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise ValueError("Enter a folder path inside this project.")
+    current = ROOT
+    for part in relative.parts:
+        candidate = current / part
+        if candidate.exists() or candidate.is_symlink():
+            current = candidate.resolve(strict=True)
+            if not inside_root(current) or not current.is_dir() or sensitive_path(current.relative_to(ROOT).as_posix()):
+                raise ValueError("The folder must stay inside this project.")
+        else:
+            candidate.mkdir()
+            current = candidate.resolve(strict=True)
+            if not inside_root(current) or sensitive_path(current.relative_to(ROOT).as_posix()):
+                raise ValueError("The folder must stay inside this project.")
+    return current
+
+
+def glob_matches(value, pattern):
+    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+    expression = "".join(
+        "(?:.*/)?" if part == "**/" else ".*" if part == "**" else "[^/]*" if part == "*" else "[^/]" if part == "?" else re.escape(part)
+        for part in parts
+    )
+    return re.fullmatch(expression, value, flags=re.IGNORECASE) is not None
+
+
+def remote_command(request_id, command):
+    if not isinstance(command, str) or not command.strip() or len(command) > 4000 or "\x00" in command:
+        raise ValueError("Command must be between 1 and 4,000 characters.")
+    process = subprocess.Popen(command, shell=True, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    with COMMANDS_LOCK:
+        COMMANDS[request_id] = process
+
+    def finish():
+        captured = {"stdout": bytearray(), "stderr": bytearray()}
+
+        def drain(stream, key, limit):
+            for chunk in iter(lambda: stream.read(4096), b""):
+                captured[key].extend(chunk)
+                if len(captured[key]) > limit:
+                    del captured[key][:-limit]
+
+        stdout_thread = threading.Thread(target=drain, args=(process.stdout, "stdout", 20000), daemon=True)
+        stderr_thread = threading.Thread(target=drain, args=(process.stderr, "stderr", 8000), daemon=True)
+        stdout_thread.start()
+        stderr_thread.start()
+        timed_out = False
+        try:
+            try:
+                process.wait(timeout=300)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait(timeout=2)
+                except Exception:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+                process.wait()
+        except Exception as error:
+            reply(request_id, "error", message=str(error))
+        finally:
+            stdout_thread.join(timeout=2)
+            stderr_thread.join(timeout=2)
+            stdout = captured["stdout"].decode("utf-8", errors="replace")
+            stderr = captured["stderr"].decode("utf-8", errors="replace")
+            if timed_out:
+                stderr = (stderr + "\nNimbus stopped the command after the 5-minute limit.")[-8000:]
+            if process.returncode is not None:
+                reply(request_id, "command", exitCode=process.returncode, stdout=stdout, stderr=stderr)
+            with COMMANDS_LOCK:
+                COMMANDS.pop(request_id, None)
+
+    threading.Thread(target=finish, daemon=True).start()
 
 
 def handle(message):
@@ -36,20 +177,35 @@ def handle(message):
     action = message.get("action")
     relative = message.get("path", "")
     try:
+        if action == "cancel":
+            with COMMANDS_LOCK:
+                process = COMMANDS.get(request_id)
+            if process and process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except Exception:
+                    try:
+                        process.terminate()
+                    except Exception:
+                        pass
+            return
         if action == "list":
-            folder = resolve_relative(relative)
+            folder = resolve_safe_relative(relative)
             if not folder.is_dir():
                 raise ValueError("This path is not a directory.")
             entries = []
             for item in folder.iterdir():
+                child_relative = (Path(relative) / item.name).as_posix() if relative else item.name
+                if item.name.startswith(".") or item.name in IGNORED_DIRECTORIES or sensitive_path(child_relative):
+                    continue
                 try:
                     resolved = item.resolve(strict=True)
-                    if not inside_root(resolved):
+                    if not inside_root(resolved) or sensitive_path(resolved.relative_to(ROOT).as_posix()):
                         continue
                     info = item.stat()
                     entries.append({
                         "name": item.name,
-                        "path": (Path(relative) / item.name).as_posix() if relative else item.name,
+                        "path": child_relative,
                         "directory": resolved.is_dir(),
                         "size": info.st_size,
                         "modified": int(info.st_mtime),
@@ -59,7 +215,7 @@ def handle(message):
             entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
             reply(request_id, action, path=relative or "", entries=entries[:2000], truncated=len(entries) > 2000)
         elif action == "read":
-            file_path = resolve_relative(relative)
+            file_path = resolve_safe_relative(relative)
             if not file_path.is_file():
                 raise ValueError("This path is not a file.")
             if file_path.stat().st_size > MAX_FILE_BYTES:
@@ -73,34 +229,139 @@ def handle(message):
             except UnicodeDecodeError:
                 reply(request_id, action, path=relative, text=None, binary=True, size=len(raw))
         elif action == "write":
-            relative_file = Path(relative)
-            if relative_file.is_absolute() or ".." in relative_file.parts or not relative_file.name:
-                raise ValueError("Enter a file path inside this project.")
-            parent = resolve_relative(relative_file.parent.as_posix())
-            file_path = parent / relative_file.name
-            if not inside_root(file_path.resolve(strict=False)) or file_path.is_dir():
-                raise ValueError("The parent folder is not available.")
+            if sensitive_path(relative):
+                raise ValueError("Nimbus protects environment files and private credentials from edits.")
+            file_path = resolve_write_target(relative, create_parents=True)
             if message.get("createOnly") and file_path.exists():
                 raise ValueError("A file with this name already exists.")
             raw = base64.b64decode(message.get("content", ""), validate=True)
             if len(raw) > MAX_FILE_BYTES:
                 raise ValueError("Files larger than 1 MB cannot be saved in the editor.")
             mode = stat.S_IMODE(file_path.stat().st_mode) if file_path.exists() else 0o644
-            with tempfile.NamedTemporaryFile(dir=parent, prefix=".nimbus-", delete=False) as temporary:
+            with tempfile.NamedTemporaryFile(dir=file_path.parent, prefix=".nimbus-", delete=False) as temporary:
                 temporary.write(raw)
                 temporary_path = Path(temporary.name)
             os.chmod(temporary_path, mode)
             os.replace(temporary_path, file_path)
             reply(request_id, action, path=relative, size=len(raw), modified=int(time.time()))
+        elif action == "edit":
+            file_path = resolve_safe_relative(relative)
+            if not file_path.is_file() or file_path.stat().st_size > MAX_FILE_BYTES:
+                raise ValueError("The file is missing, not a regular file, or larger than 1 MB.")
+            original = file_path.read_text(encoding="utf-8")
+            old_text = message.get("oldText")
+            new_text = message.get("newText")
+            if not isinstance(old_text, str) or not old_text or len(old_text) > 200000 or not isinstance(new_text, str) or len(new_text) > 500000:
+                raise ValueError("Provide an old and new text block within the allowed size.")
+            if original.count(old_text) != 1:
+                raise ValueError("The exact old block must match exactly once. Read the file again and retry.")
+            updated = original.replace(old_text, new_text, 1)
+            if len(updated.encode("utf-8")) > MAX_FILE_BYTES:
+                raise ValueError("The updated file would exceed 1 MB.")
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=file_path.parent, prefix=".nimbus-", mode="w", encoding="utf-8", delete=False) as temporary:
+                    temporary.write(updated)
+                    temporary_path = Path(temporary.name)
+                os.chmod(temporary_path, stat.S_IMODE(file_path.stat().st_mode))
+                os.replace(temporary_path, file_path)
+            finally:
+                if temporary_path and temporary_path.exists():
+                    temporary_path.unlink()
+            reply(request_id, action, path=relative, size=len(updated.encode("utf-8")))
+        elif action == "find":
+            start = resolve_safe_relative(message.get("folder", ""))
+            if not start.is_dir():
+                raise ValueError("This path is not a directory.")
+            pattern = str(message.get("pattern", "")).replace("\\", "/")
+            if not pattern or len(pattern) > 300 or pattern.startswith("/") or ".." in Path(pattern).parts:
+                raise ValueError("Enter a file pattern inside this project.")
+            matches = []
+            visited = 0
+            for current, directories, files in os.walk(start, followlinks=False):
+                directories[:] = [name for name in directories if not name.startswith(".") and name not in IGNORED_DIRECTORIES and not sensitive_path(name)]
+                for name in files:
+                    visited += 1
+                    if visited > 5000 or len(matches) >= 300:
+                        break
+                    full = Path(current) / name
+                    rel = full.relative_to(start).as_posix()
+                    if name.startswith(".") or sensitive_path(rel):
+                        continue
+                    try:
+                        resolved = full.resolve(strict=True)
+                        if not inside_root(resolved) or sensitive_path(resolved.relative_to(ROOT).as_posix()):
+                            continue
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+                    if glob_matches(rel, pattern):
+                        prefix = Path(message.get("folder", "")).as_posix()
+                        matches.append(f"{prefix}/{rel}" if prefix not in ("", ".") else rel)
+                if visited > 5000 or len(matches) >= 300:
+                    break
+            reply(request_id, action, matches=matches, truncated=visited > 5000 or len(matches) >= 300)
+        elif action == "search":
+            start = resolve_safe_relative(message.get("folder", ""))
+            if not start.is_dir():
+                raise ValueError("This path is not a directory.")
+            query = message.get("query")
+            if not isinstance(query, str) or not query or len(query) > 1000:
+                raise ValueError("Search text must be between 1 and 1,000 characters.")
+            results = []
+            inspected = 0
+            for current, directories, files in os.walk(start, followlinks=False):
+                directories[:] = [name for name in directories if not name.startswith(".") and name not in IGNORED_DIRECTORIES and not sensitive_path(name)]
+                for name in files:
+                    if len(results) >= 150 or inspected >= 500:
+                        break
+                    full = Path(current) / name
+                    rel = full.relative_to(start).as_posix()
+                    if name.startswith(".") or sensitive_path(rel):
+                        continue
+                    inspected += 1
+                    try:
+                        resolved = full.resolve(strict=True)
+                        if not inside_root(resolved) or sensitive_path(resolved.relative_to(ROOT).as_posix()):
+                            continue
+                        if resolved.stat().st_size > 256_000:
+                            continue
+                        for line_number, line in enumerate(resolved.read_text(encoding="utf-8").splitlines(), 1):
+                            if query in line:
+                                results.append(f"{rel}:{line_number}: {line.strip()[:240]}")
+                                if len(results) >= 150:
+                                    break
+                    except (OSError, UnicodeError):
+                        continue
+                if len(results) >= 150 or inspected >= 500:
+                    break
+            reply(request_id, action, results=results, truncated=inspected >= 500 or len(results) >= 150)
+        elif action == "instructions":
+            found = []
+            for name in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
+                try:
+                    target = resolve_safe_relative(name)
+                    if target.is_file() and target.stat().st_size <= 30000:
+                        found.append(f"--- {name} ---\n{target.read_text(encoding='utf-8')[:16000]}")
+                except FileNotFoundError:
+                    continue
+            reply(request_id, action, text="\n\n".join(found) or "No root project instruction files found.")
+        elif action == "git":
+            kind = message.get("kind")
+            args = ["git", "-c", "core.quotepath=false", "status", "--short", "--branch"]
+            if kind == "diff":
+                if sensitive_path(relative):
+                    raise ValueError("Choose a non-sensitive project file.")
+                target = resolve_safe_relative(relative)
+                if target == ROOT or not target.is_file():
+                    raise ValueError("Choose one file inside the project.")
+                args = ["git", "--no-pager", "diff", "--no-ext-diff", "--unified=3", "--", str(target.relative_to(ROOT))]
+            result = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True, timeout=30, check=False)
+            output = result.stdout.strip() if result.returncode == 0 else f"Git returned {result.returncode}: {(result.stderr or result.stdout).strip()}"
+            reply(request_id, action, output=output or ("No diff for this file." if kind == "diff" else "Git working tree is clean."))
+        elif action == "command":
+            remote_command(request_id, message.get("command"))
         elif action == "mkdir":
-            folder = Path(relative)
-            if folder.is_absolute() or ".." in folder.parts or not folder.name:
-                raise ValueError("Enter a folder name inside this project.")
-            parent = resolve_relative(folder.parent.as_posix())
-            destination = parent / folder.name
-            if not inside_root(destination.resolve(strict=False)):
-                raise ValueError("The path must stay inside this project.")
-            destination.mkdir()
+            destination = ensure_directory(relative)
             reply(request_id, action, path=relative)
         else:
             raise ValueError("Unsupported file operation.")
