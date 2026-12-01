@@ -113,12 +113,8 @@ static_stage="$static_root/.deploy-staging/$deployment_id"
 release_checksum="$release_asset.sha256"
 mkdir -p "$static_backup" "$static_root/releases"
 if [[ -f .env ]]; then cp -a .env "$backup_dir/.env"; else touch "$backup_dir/.env.missing"; fi
-old_container="$(docker ps --filter label=com.docker.compose.project=nimbus-api --filter label=com.docker.compose.service=api --format '{{.ID}}' | head -n 1)"
-old_image=""
-if [[ -n "$old_container" ]]; then
-  old_image="$(docker inspect --format '{{.Image}}' "$old_container")"
-  docker image tag "$old_image" "nimbus-api-api:rollback-$deployment_id"
-fi
+rollback_image="nimbus-api-api:rollback-$deployment_id"
+deployment_switched=false
 restore_previous_deployment() {
   local status=$?
   if [[ "$status" -eq 0 ]]; then return; fi
@@ -136,14 +132,26 @@ restore_previous_deployment() {
     elif [[ -f "$static_backup/$file.missing" ]]; then rm -f "$static_root/releases/$file"; fi
   done
   rm -rf "$static_stage"
-  if docker image inspect "nimbus-api-api:rollback-$deployment_id" >/dev/null 2>&1; then
-    docker image tag "nimbus-api-api:rollback-$deployment_id" nimbus-api-api:latest
+  if [[ "$deployment_switched" == true ]] && docker image inspect "$rollback_image" >/dev/null 2>&1; then
+    docker image tag "$rollback_image" nimbus-api-api:latest
+    if docker compose config --quiet; then docker compose up -d --force-recreate api caddy || true; fi
+  elif [[ "$deployment_switched" == true ]]; then
+    echo "No rollback API image is available; leaving the current containers untouched." >&2
   fi
-  if docker compose config --quiet; then docker compose up -d --force-recreate api caddy || true; fi
   docker compose ps || true
   exit "$status"
 }
 trap restore_previous_deployment EXIT
+old_container="$(docker ps --filter label=com.docker.compose.project=nimbus-api --filter label=com.docker.compose.service=api --format '{{.ID}}' | head -n 1)"
+if [[ -n "$old_container" ]]; then
+  old_image="$(docker inspect --format '{{.Image}}' "$old_container")"
+  if docker image inspect "$old_image" >/dev/null 2>&1; then
+    docker image tag "$old_image" "$rollback_image"
+  else
+    echo "The previous API image is missing from the image store; preserving the running container for rollback."
+    docker commit "$old_container" "$rollback_image" >/dev/null
+  fi
+fi
 for required in "$static_stage/dist/index.html" "$static_stage/releases/$release_asset" "$static_stage/releases/$release_checksum"; do
   [[ -f "$required" ]] || { echo "Missing staged deployment file: $required" >&2; exit 1; }
 done
@@ -186,6 +194,7 @@ if [[ "$email_verified_column_present" != "t" ]]; then
 fi
 apply_migration 013_session_security.sql
 docker compose build api
+deployment_switched=true
 docker compose up -d api
 docker compose up -d --force-recreate caddy
 docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
