@@ -17,6 +17,14 @@ contextBridge.exposeInMainWorld('nimbusDesktop', Object.freeze({
   logout: () => ipcRenderer.invoke('nimbus:logout'),
   refreshSession: () => ipcRenderer.invoke('nimbus:refresh-session'),
   openExternal: url => ipcRenderer.invoke('nimbus:open-external', url),
+  checkAppUpdate: () => ipcRenderer.invoke('nimbus:app-update-check'),
+  downloadAppUpdate: () => ipcRenderer.invoke('nimbus:app-update-download'),
+  installAppUpdate: () => ipcRenderer.invoke('nimbus:app-update-install'),
+  onAppUpdateEvent: callback => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('nimbus:app-update', listener);
+    return () => ipcRenderer.removeListener('nimbus:app-update', listener);
+  },
   downloadUpdate: details => ipcRenderer.invoke('nimbus:download-update', details),
   showUpdateDownload: filename => ipcRenderer.invoke('nimbus:show-update-download', filename),
   onUpdateDownloadProgress: callback => {

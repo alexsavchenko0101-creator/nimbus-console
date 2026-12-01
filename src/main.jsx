@@ -8,7 +8,7 @@ import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
 
-const CURRENT_VERSION = '0.8.6';
+const CURRENT_VERSION = '0.8.7';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -1129,6 +1129,7 @@ function App() {
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState('');
   const [updateDownload, setUpdateDownload] = useState({ status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
+  const [inAppUpdaterSupported, setInAppUpdaterSupported] = useState(false);
   const [chatCredentialsPrompt, setChatCredentialsPrompt] = useState(null);
   const [chatCredentials, setChatCredentials] = useState({ proxyPassword: '', claudeProxyPassword: '' });
   const [chatAuthPrompt, setChatAuthPrompt] = useState(null);
@@ -1337,16 +1338,31 @@ function App() {
         nimbusError = error;
       }
 
-      const latest = githubCandidate && nimbusCandidate
+      let latest = githubCandidate && nimbusCandidate
         ? (compareVersions(nimbusCandidate.version, githubCandidate.version) > 0 ? nimbusCandidate : githubCandidate)
         : githubCandidate || nimbusCandidate;
+      let nativeUpdate = null;
+      let nativeUpdateError = null;
+      if (window.nimbusDesktop?.checkAppUpdate) {
+        try {
+          nativeUpdate = await window.nimbusDesktop.checkAppUpdate();
+          setInAppUpdaterSupported(nativeUpdate?.supported === true);
+        } catch (error) {
+          nativeUpdateError = error;
+          setInAppUpdaterSupported(false);
+        }
+      }
+      if (nativeUpdate?.supported && nativeUpdate.version && (!latest || compareVersions(nativeUpdate.version, latest.version) > 0)) {
+        latest = { ...(latest || {}), version: nativeUpdate.version, source: 'github' };
+      }
       if (latest) {
         setLatestVersion(latest);
-        setUpdateDownload({ status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
-        setUpdateAvailable(compareVersions(latest.version, CURRENT_VERSION) > 0);
+        setUpdateDownload(current => current.status === 'downloading' || current.status === 'downloaded' ? current : { status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
+        setUpdateAvailable(nativeUpdate?.supported ? nativeUpdate.available === true : compareVersions(latest.version, CURRENT_VERSION) > 0);
+        if (nativeUpdateError) setUpdateCheckError(nativeUpdateError.message || 'Не удалось проверить встроенное обновление.');
       } else {
         console.error('Both update sources failed:', { githubError, nimbusError });
-        setUpdateCheckError('Не удалось проверить обновления. Нажмите «Проверить обновления» ещё раз.');
+        setUpdateCheckError(nativeUpdateError?.message || 'Не удалось проверить обновления. Нажмите «Проверить обновления» ещё раз.');
       }
     } finally {
       setUpdateChecking(false);
@@ -1357,9 +1373,49 @@ function App() {
     setUpdateDownload(current => ({ ...current, ...progress, status: progress.status || 'downloading' }));
   }), []);
 
+  useEffect(() => window.nimbusDesktop?.onAppUpdateEvent?.(update => {
+    if (update.status === 'available') {
+      setUpdateAvailable(true);
+      return;
+    }
+    if (update.status === 'not-available') {
+      setUpdateAvailable(false);
+      return;
+    }
+    if (update.status === 'downloading') {
+      setUpdateDownload(current => ({ ...current, ...update, status: 'downloading', error: '' }));
+      return;
+    }
+    if (update.status === 'downloaded') {
+      setUpdateDownload(current => ({ ...current, status: 'downloaded', percent: 100, error: '' }));
+      return;
+    }
+    if (update.status === 'error') {
+      setUpdateDownload(current => ({ ...current, status: 'error', error: update.error || 'Не удалось подготовить обновление.' }));
+    }
+  }), []);
+
   const downloadLatestUpdate = async () => {
-    if (!latestVersion?.downloadUrl) return;
+    if (!latestVersion) return;
     const desktop = window.nimbusDesktop;
+    if (desktop?.platform === 'mac' && desktop.checkAppUpdate && desktop.downloadAppUpdate) {
+      setUpdateDownload({ status: 'downloading', transferred: 0, total: 0, percent: 0, path: '', error: '' });
+      try {
+        const update = await desktop.checkAppUpdate();
+        setInAppUpdaterSupported(update?.supported === true);
+        if (!update?.supported) throw new Error(update?.reason || 'Встроенное обновление доступно в установленной подписанной версии Nimbus.');
+        if (!update.available) {
+          setUpdateAvailable(false);
+          setUpdateDownload({ status: 'idle', transferred: 0, total: 0, percent: null, path: '', error: '' });
+          return;
+        }
+        await desktop.downloadAppUpdate();
+      } catch (error) {
+        setUpdateDownload(current => ({ ...current, status: 'error', error: error.message || 'Не удалось загрузить обновление внутри Nimbus.' }));
+      }
+      return;
+    }
+    if (!latestVersion.downloadUrl) return;
     if (!desktop?.downloadUpdate || !latestVersion.expectedSha256 || !latestVersion.downloadFilename) {
       if (desktop?.openExternal) await desktop.openExternal(latestVersion.downloadUrl).catch(error => setUpdateCheckError(error.message));
       else window.open(latestVersion.downloadUrl, '_blank');
@@ -1371,6 +1427,14 @@ function App() {
       setUpdateDownload(current => ({ ...current, status: 'complete', path: result.path, percent: 100 }));
     } catch (error) {
       setUpdateDownload(current => ({ ...current, status: 'error', error: error.message || 'Не удалось скачать обновление.' }));
+    }
+  };
+
+  const installLatestUpdate = async () => {
+    try {
+      await window.nimbusDesktop?.installAppUpdate?.();
+    } catch (error) {
+      setUpdateDownload(current => ({ ...current, status: 'error', error: error.message || 'Не удалось установить обновление.' }));
     }
   };
 
@@ -2242,8 +2306,8 @@ function App() {
               <small>{updateChecking ? 'Проверяем версии…' : updateAvailable ? 'Доступна новая версия' : updateCheckError ? 'Проверка не удалась' : latestVersion ? 'Установлена последняя версия' : 'Проверим доступность новой версии'}</small>
             </div>
             {updateCheckError && <p className="update-menu-error" role="status">{updateCheckError}</p>}
-            {updateAvailable && latestVersion?.downloadUrl && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}>
-              <Icon name="download" size={15}/>Скачать обновление
+            {updateAvailable && latestVersion && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}>
+              <Icon name="download" size={15}/>{inAppUpdaterSupported ? 'Скачать и установить' : 'Скачать обновление'}
             </button>}
             {updateAvailable && latestVersion && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}><Icon name="spark" size={15}/>Что нового</button>}
             <button role="menuitem" disabled={updateChecking} onClick={() => { void checkForUpdates(); }}>
@@ -2422,12 +2486,13 @@ function App() {
       <header className="modal-head"><div><span className="eyebrow">ОБНОВЛЕНИЕ ПРИЛОЖЕНИЯ</span><h2 id="update-dialog-title">Nimbus Console {latestVersion?.version}</h2></div><button className="icon-button" onClick={() => setUpdateDialogOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>
       <div className="update-dialog-meta"><span>Установлена версия {CURRENT_VERSION}</span>{latestVersion?.releaseDate && <span>{new Date(`${latestVersion.releaseDate}T12:00:00`).toLocaleDateString('ru-RU')}</span>}</div>
       <div className="update-release-notes"><strong>Что нового</strong><ul>{(latestVersion?.changelog?.length ? latestVersion.changelog : ['Исправления и улучшения']).map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>
-      {updateDownload.status === 'downloading' && <div className="update-download-progress" role="status"><div className="update-download-progress-label"><span>Скачиваем и проверяем SHA-256…</span><strong>{updateDownload.percent == null ? 'Загрузка' : `${updateDownload.percent}%`}</strong></div><progress max="100" value={updateDownload.percent ?? undefined}/>{updateDownload.total > 0 && <small>{(updateDownload.transferred / 1024 / 1024).toFixed(1)} из {(updateDownload.total / 1024 / 1024).toFixed(1)} МБ</small>}</div>}
+      {updateDownload.status === 'downloading' && <div className="update-download-progress" role="status"><div className="update-download-progress-label"><span>{inAppUpdaterSupported ? 'Загружаем обновление в Nimbus…' : 'Скачиваем и проверяем SHA-256…'}</span><strong>{updateDownload.percent == null ? 'Загрузка' : `${updateDownload.percent}%`}</strong></div><progress max="100" value={updateDownload.percent ?? undefined}/>{updateDownload.total > 0 && <small>{(updateDownload.transferred / 1024 / 1024).toFixed(1)} из {(updateDownload.total / 1024 / 1024).toFixed(1)} МБ</small>}</div>}
+      {updateDownload.status === 'downloaded' && <div className="update-download-success" role="status"><strong>Обновление готово.</strong><span>Перезапустите Nimbus, чтобы установить его. Открывать DMG и перетаскивать приложение не нужно.</span></div>}
       {updateDownload.status === 'complete' && <div className="update-download-success" role="status"><strong>Пакет загружен и контрольная сумма совпала.</strong><span>Откройте DMG и перетащите Nimbus Console в «Программы», подтвердив замену.</span><button className="text-button" onClick={() => window.nimbusDesktop?.showUpdateDownload?.(latestVersion?.downloadFilename || '')}>Показать в Finder</button></div>}
       {updateDownload.status === 'error' && <div className="update-menu-error" role="alert">{updateDownload.error}</div>}
-      {!latestVersion?.expectedSha256 && <p className="update-install-note">Для этой сборки сервер не предоставил контрольную сумму. Откроется страница загрузки; проверьте файл перед установкой.</p>}
-      {updateDownload.status !== 'complete' && <p className="update-install-note">После загрузки откройте DMG и перетащите Nimbus Console в папку «Программы», подтвердив замену. Приложение не устанавливается без вашего действия.</p>}
-      <footer className="modal-foot"><span className="update-source-note">{updateDownload.status === 'complete' ? 'Загрузка проверена' : `Источник: ${latestVersion?.source === 'github' ? 'GitHub' : 'сервер Nimbus'}`}</span><div><button className="button button-quiet" onClick={() => setUpdateDialogOpen(false)}>Позже</button>{updateDownload.status === 'complete' ? <button className="button button-primary" onClick={() => window.nimbusDesktop?.showUpdateDownload?.(latestVersion?.downloadFilename || '')}><Icon name="folder" size={15}/>Показать файл</button> : <button className="button button-primary" disabled={!latestVersion?.downloadUrl || updateDownload.status === 'downloading'} onClick={() => { void downloadLatestUpdate(); }}><Icon name={updateDownload.status === 'downloading' ? 'refresh' : 'download'} size={15}/>{updateDownload.status === 'downloading' ? 'Загружается…' : 'Скачать обновление'}</button>}</div></footer>
+      {!inAppUpdaterSupported && !latestVersion?.expectedSha256 && <p className="update-install-note">Для этой сборки сервер не предоставил контрольную сумму. Откроется страница загрузки; проверьте файл перед установкой.</p>}
+      {updateDownload.status !== 'complete' && updateDownload.status !== 'downloaded' && <p className="update-install-note">{inAppUpdaterSupported ? 'Nimbus загрузит обновление в фоне и установит его после перезапуска приложения.' : 'После загрузки откройте DMG и перетащите Nimbus Console в папку «Программы», подтвердив замену.'}</p>}
+      <footer className="modal-foot"><span className="update-source-note">{updateDownload.status === 'complete' || updateDownload.status === 'downloaded' ? 'Загрузка проверена' : `Источник: ${latestVersion?.source === 'github' ? 'GitHub' : 'сервер Nimbus'}`}</span><div><button className="button button-quiet" onClick={() => setUpdateDialogOpen(false)}>Позже</button>{updateDownload.status === 'complete' ? <button className="button button-primary" onClick={() => window.nimbusDesktop?.showUpdateDownload?.(latestVersion?.downloadFilename || '')}><Icon name="folder" size={15}/>Показать файл</button> : updateDownload.status === 'downloaded' ? <button className="button button-primary" onClick={() => { void installLatestUpdate(); }}><Icon name="refresh" size={15}/>Перезапустить и установить</button> : <button className="button button-primary" disabled={updateDownload.status === 'downloading'} onClick={() => { void downloadLatestUpdate(); }}><Icon name={updateDownload.status === 'downloading' ? 'refresh' : 'download'} size={15}/>{updateDownload.status === 'downloading' ? 'Загружается…' : inAppUpdaterSupported ? 'Скачать и установить' : 'Скачать обновление'}</button>}</div></footer>
     </section></div>}
     {contextSummaryOpen && <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setContextSummaryOpen(false); }}><section className="modal context-summary-modal" role="dialog" aria-modal="true" aria-labelledby="context-summary-title">
       <header className="modal-head"><div><span className="eyebrow">ПАМЯТЬ ДЛИННОГО ЧАТА</span><h2 id="context-summary-title">Выжимка контекста</h2></div><button className="icon-button" onClick={() => setContextSummaryOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>

@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, safeStorage, shell } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn, spawnSync } = require('node:child_process');
 const { createServer } = require('node:net');
 const { join } = require('node:path');
@@ -17,6 +18,50 @@ let isStopping = false;
 let authBrowserWindow = null;
 let backendControlToken = null;
 let sessionRefreshPromise = null;
+let appUpdateCheckPromise = null;
+let appUpdateAvailable = false;
+let appUpdateDownloaded = false;
+let appUpdateVersion = '';
+
+autoUpdater.autoDownload = false;
+autoUpdater.autoInstallOnAppQuit = false;
+autoUpdater.allowPrerelease = false;
+
+function supportsInAppUpdate() {
+  return app.isPackaged && process.platform === 'darwin';
+}
+
+function sendAppUpdateEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('nimbus:app-update', payload);
+}
+
+autoUpdater.on('checking-for-update', () => sendAppUpdateEvent({ status: 'checking' }));
+autoUpdater.on('update-available', info => {
+  appUpdateAvailable = true;
+  appUpdateDownloaded = false;
+  appUpdateVersion = info?.version || '';
+  sendAppUpdateEvent({ status: 'available', version: info?.version || '' });
+});
+autoUpdater.on('update-not-available', info => {
+  appUpdateAvailable = false;
+  appUpdateDownloaded = false;
+  appUpdateVersion = info?.version || '';
+  sendAppUpdateEvent({ status: 'not-available', version: info?.version || '' });
+});
+autoUpdater.on('download-progress', progress => sendAppUpdateEvent({
+  status: 'downloading',
+  percent: Number.isFinite(progress?.percent) ? Math.floor(progress.percent) : null,
+  transferred: progress?.transferred || 0,
+  total: progress?.total || 0
+}));
+autoUpdater.on('update-downloaded', info => {
+  appUpdateDownloaded = true;
+  sendAppUpdateEvent({ status: 'downloaded', version: info?.version || '' });
+});
+autoUpdater.on('error', error => {
+  appUpdateDownloaded = false;
+  sendAppUpdateEvent({ status: 'error', error: error?.message || 'Не удалось подготовить обновление.' });
+});
 
 function nimbusSessionPath() { return join(app.getPath('userData'), 'nimbus-session.bin'); }
 function mcpServersPath() { return join(app.getPath('userData'), 'mcp-servers.bin'); }
@@ -522,6 +567,37 @@ ipcMain.handle('nimbus:open-external', async (event, url) => {
   try { parsed = new URL(url); } catch { throw new Error('Некорректный URL.'); }
   if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('Разрешены только обычные HTTP(S)-ссылки.');
   await shell.openExternal(parsed.toString());
+  return { ok: true };
+});
+
+ipcMain.handle('nimbus:app-update-check', async event => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может проверять обновления.');
+  if (!supportsInAppUpdate()) return { supported: false, reason: 'Установка обновлений доступна в установленной версии Nimbus для macOS.' };
+  if (appUpdateDownloaded) return { supported: true, available: true, downloaded: true, version: appUpdateVersion };
+  if (appUpdateCheckPromise) return appUpdateCheckPromise;
+  appUpdateCheckPromise = (async () => {
+    const result = await autoUpdater.checkForUpdates();
+    appUpdateAvailable = result?.isUpdateAvailable === true;
+    appUpdateVersion = result?.updateInfo?.version || '';
+    return { supported: true, available: appUpdateAvailable, downloaded: appUpdateDownloaded, version: appUpdateVersion };
+  })().finally(() => { appUpdateCheckPromise = null; });
+  return appUpdateCheckPromise;
+});
+
+ipcMain.handle('nimbus:app-update-download', async event => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может загружать обновления.');
+  if (!supportsInAppUpdate()) throw new Error('Встроенное обновление доступно только в установленной версии Nimbus для macOS.');
+  if (!appUpdateAvailable) throw new Error('Сначала проверьте наличие обновления.');
+  if (appUpdateDownloaded) return { downloaded: true, version: appUpdateVersion };
+  await autoUpdater.downloadUpdate();
+  return { downloaded: appUpdateDownloaded, version: appUpdateVersion };
+});
+
+ipcMain.handle('nimbus:app-update-install', event => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может устанавливать обновления.');
+  if (!supportsInAppUpdate()) throw new Error('Встроенная установка доступна только в установленной версии Nimbus для macOS.');
+  if (!appUpdateDownloaded) throw new Error('Сначала загрузите обновление.');
+  autoUpdater.quitAndInstall(false, true);
   return { ok: true };
 });
 

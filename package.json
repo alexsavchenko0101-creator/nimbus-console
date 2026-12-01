@@ -1,6 +1,6 @@
 {
   "name": "claude-remote-console",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "productName": "Nimbus Console",
   "main": "desktop/main.cjs",
   "private": true,
@@ -12,10 +12,11 @@
     "test": "node --test test/*.test.mjs services/nimbus-api/test/*.test.mjs",
     "build": "vite build",
     "desktop:dev": "npm run build && electron .",
-    "desktop:mac": "npm run build && node scripts/prepare-desktop.mjs && electron-builder --mac dmg --arm64"
+    "desktop:mac": "npm run build && node scripts/prepare-desktop.mjs && electron-builder --mac --arm64"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
+    "electron-updater": "^6.8.11",
     "express": "^5.1.0",
     "node-pty": "^1.1.0",
     "react": "^19.1.0",
@@ -56,11 +57,9 @@
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": [
-        "dmg"
-      ],
+      "target": ["dmg", "zip"],
       "icon": "desktop/icon.icns",
-      "identity": null
+      "notarize": true
     },
     "dmg": {
       "title": "Nimbus Console",
@@ -78,7 +77,16 @@
         }
       ]
     },
-    "artifactName": "Nimbus-Console-${version}-${arch}.${ext}"
+    "artifactName": "Nimbus-Console-${version}-${arch}.${ext}",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "alexsavchenko0101-creator",
+        "repo": "nimbus-console",
+        "releaseType": "release"
+      }
+    ],
+    "forceCodeSigning": true
   },
   "devDependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
