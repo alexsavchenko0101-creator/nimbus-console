@@ -27,6 +27,15 @@ autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.allowPrerelease = false;
 
+// Явно указываем URL для проверки обновлений на GitHub
+if (app.isPackaged && process.platform === 'darwin') {
+  autoUpdater.setFeedURL({
+    provider: 'github',
+    owner: 'alexsavchenko0101-creator',
+    repo: 'nimbus-console'
+  });
+}
+
 function supportsInAppUpdate() {
   return app.isPackaged && process.platform === 'darwin';
 }
