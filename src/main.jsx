@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import ProjectTracker from './ProjectTracker.jsx';
 import './design-system.css';
 import './nimbus-pro.css';
 import './chat-pro.css';
@@ -2312,12 +2313,14 @@ function App() {
     </nav>
     <aside className="sidebar chat-sidebar">
       <div className="sidebar-scroll">
-        <div id="projects-section" className="workspace-label side-section-title"><span>Проекты</span><div className="project-section-actions"><button onClick={openExistingProject} aria-label="Открыть существующий проект" title="Открыть папку проекта"><Icon name="folderOpen" size={15}/></button><button onClick={() => setProjectModal({ mode: 'local' })} aria-label="Создать проект" title="Создать проект"><Icon name="plus" size={15}/></button></div></div>
-        <div className="project-nav-list project-picker-list">
-          {projects.map(project => <button key={project.id} className={`project-nav ${selectedProjectId === project.id ? 'project-nav-selected' : ''}`} onClick={() => selectProject(project)}>
-            <span className="project-nav-icon"><Icon name="folder" size={14}/></span><span className="server-nav-copy"><strong>{project.name}</strong><small>{project.path}</small></span>
-          </button>)}
-          {!projects.length && !loading && <div className="sidebar-empty">Создайте локальный проект или подключите сервер.</div>}
+        <div id="projects-section">
+          <ProjectTracker 
+            projects={projects}
+            selectedProject={selectedProject}
+            onProjectSelect={selectProject}
+            onCreateProject={() => setProjectModal({ mode: 'local' })}
+            onOpenProject={openExistingProject}
+          />
         </div>
         <div id="chats-section" className="workspace-label side-section-title chat-list-title"><span>Чаты</span><button onClick={() => createChat(selectedProject || null)} aria-label="Новый чат" title="Новый чат"><Icon name="plus" size={15}/></button></div>
         <div className="chat-groups-list">
