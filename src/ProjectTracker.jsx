@@ -28,11 +28,12 @@ export default function ProjectTracker({
   onOpenProject = () => {}
 }) {
   return (
-    <>
-      <div className="workspace-label side-section-title">
-        <span>Проекты</span>
-        <div className="project-section-actions">
+    <div className="project-tracker">
+      <div className="project-tracker-header">
+        <h3>Проекты</h3>
+        <div className="project-tracker-actions">
           <button 
+            className="project-tracker-btn project-tracker-btn-secondary"
             onClick={onOpenProject} 
             aria-label="Открыть существующий проект" 
             title="Открыть папку проекта"
@@ -40,6 +41,7 @@ export default function ProjectTracker({
             <Icon name="folderOpen" size={15}/>
           </button>
           <button 
+            className="project-tracker-btn project-tracker-btn-primary"
             onClick={onCreateProject} 
             aria-label="Создать проект" 
             title="Создать проект"
@@ -48,26 +50,32 @@ export default function ProjectTracker({
           </button>
         </div>
       </div>
-      <div className="project-nav-list project-picker-list">
+      <div className="project-tracker-list">
         {projects.map(project => (
-          <button 
+          <div
             key={project.id} 
-            className={`project-nav ${selectedProject?.id === project.id ? 'project-nav-selected' : ''}`} 
+            className={`project-tracker-item ${selectedProject?.id === project.id ? 'project-tracker-item-active' : ''}`} 
             onClick={() => onProjectSelect(project)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onProjectSelect(project); }}
           >
-            <span className="project-nav-icon">
-              <Icon name="folder" size={14}/>
-            </span>
-            <span className="server-nav-copy">
-              <strong>{project.name}</strong>
-              <small>{project.path}</small>
-            </span>
-          </button>
+            <div className="project-tracker-item-icon">
+              <Icon name="folder" size={18}/>
+            </div>
+            <div className="project-tracker-item-content">
+              <div className="project-tracker-item-name">{project.name}</div>
+              <div className="project-tracker-item-path">{project.path}</div>
+            </div>
+          </div>
         ))}
         {!projects.length && (
-          <div className="sidebar-empty">Создайте локальный проект или подключите сервер.</div>
+          <div className="project-tracker-empty">
+            <p>Нет проектов</p>
+            <small>Создайте локальный проект или подключите сервер.</small>
+          </div>
         )}
       </div>
-    </>
+    </div>
   );
 }

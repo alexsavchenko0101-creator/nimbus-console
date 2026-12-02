@@ -8,6 +8,7 @@ import './nimbus-pro.css';
 import './chat-pro.css';
 import './auth.css';
 import './model-pricing.css';
+import './project-tracker.css';
 
 const CURRENT_VERSION = '0.8.7';
 
