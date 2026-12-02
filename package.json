@@ -62,6 +62,10 @@
         "zip"
       ],
       "icon": "desktop/icon.icns",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "desktop/entitlements.mac.plist",
+      "entitlementsInherit": "desktop/entitlements.mac.inherit.plist",
       "notarize": false
     },
     "dmg": {

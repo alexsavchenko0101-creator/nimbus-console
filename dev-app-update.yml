@@ -1,0 +1,4 @@
+provider: github
+owner: alexsavchenko0101-creator
+repo: nimbus-console
+updaterCacheDirName: nimbus-console-updater

@@ -27,6 +27,12 @@ autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.allowPrerelease = false;
 
+// Отключить проверку подписи для разработки
+if (!app.isPackaged) {
+  autoUpdater.forceDevUpdateConfig = true;
+  process.env.ELECTRON_UPDATER_ALLOW_UNSIGNED = '1';
+}
+
 // Явно указываем URL для проверки обновлений на GitHub
 if (app.isPackaged && process.platform === 'darwin') {
   autoUpdater.setFeedURL({
