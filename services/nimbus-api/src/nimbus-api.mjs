@@ -652,6 +652,206 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     }
   });
 
+  // Project tracker endpoints
+  app.get('/v1/trackers/:projectId', auth, requireEmailVerified, async (req, res) => {
+    if (!pool) return fail(res, 503, 'Хранилище трекеров не подключено.');
+    
+    const projectId = req.params.projectId;
+    if (typeof projectId !== 'string' || projectId.length === 0 || projectId.length > 256) {
+      return fail(res, 400, 'Некорректный ID проекта.');
+    }
+
+    try {
+      const result = await pool.query(
+        'SELECT id, project_id, data, created_at, updated_at FROM project_trackers WHERE user_id = $1 AND project_id = $2',
+        [req.user.id, projectId]
+      );
+
+      if (result.rows.length === 0) {
+        return res.json({
+          projectId,
+          milestones: [],
+          createdAt: null,
+          updatedAt: null
+        });
+      }
+
+      const row = result.rows[0];
+      const data = typeof row.data === 'object' ? row.data : { milestones: [] };
+      
+      res.json({
+        projectId: row.project_id,
+        milestones: Array.isArray(data.milestones) ? data.milestones : [],
+        createdAt: new Date(row.created_at).getTime(),
+        updatedAt: new Date(row.updated_at).getTime()
+      });
+    } catch (error) {
+      console.error('Failed to get project tracker:', error);
+      fail(res, 500, 'Не удалось загрузить трекер проекта.');
+    }
+  });
+
+  app.put('/v1/trackers/:projectId', auth, requireEmailVerified, async (req, res) => {
+    if (!pool) return fail(res, 503, 'Хранилище трекеров не подключено.');
+    
+    const projectId = req.params.projectId;
+    if (typeof projectId !== 'string' || projectId.length === 0 || projectId.length > 256) {
+      return fail(res, 400, 'Некорректный ID проекта.');
+    }
+
+    // Validate milestones array
+    const milestones = req.body?.milestones;
+    if (!Array.isArray(milestones)) {
+      return fail(res, 400, 'Укажите массив milestones.');
+    }
+
+    // Validate structure
+    for (const milestone of milestones) {
+      if (typeof milestone !== 'object' || !milestone) {
+        return fail(res, 400, 'Некорректная структура milestone.');
+      }
+      if (typeof milestone.id !== 'string' || milestone.id.length === 0) {
+        return fail(res, 400, 'Каждый milestone должен иметь id.');
+      }
+      if (typeof milestone.title !== 'string' || milestone.title.length === 0) {
+        return fail(res, 400, 'Каждый milestone должен иметь title.');
+      }
+      if (!['pending', 'in_progress', 'completed'].includes(milestone.status)) {
+        return fail(res, 400, 'Некорректный статус milestone.');
+      }
+      if (!Array.isArray(milestone.tasks)) {
+        return fail(res, 400, 'Каждый milestone должен иметь массив tasks.');
+      }
+    }
+
+    const data = { milestones };
+
+    try {
+      const result = await pool.query(
+        `INSERT INTO project_trackers (user_id, project_id, data)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, project_id)
+         DO UPDATE SET data = $3, updated_at = NOW()
+         RETURNING id, project_id, data, created_at, updated_at`,
+        [req.user.id, projectId, JSON.stringify(data)]
+      );
+
+      const row = result.rows[0];
+      const savedData = typeof row.data === 'object' ? row.data : { milestones: [] };
+
+      res.json({
+        projectId: row.project_id,
+        milestones: Array.isArray(savedData.milestones) ? savedData.milestones : [],
+        createdAt: new Date(row.created_at).getTime(),
+        updatedAt: new Date(row.updated_at).getTime()
+      });
+    } catch (error) {
+      console.error('Failed to save project tracker:', error);
+      
+      // Check for tracker limit error
+      if (error.message?.includes('maximum of 100 project trackers')) {
+        return fail(res, 400, 'Достигнут лимит в 100 трекеров проектов.');
+      }
+      
+      fail(res, 500, 'Не удалось сохранить трекер проекта.');
+    }
+  });
+
+  app.post('/v1/trackers/:projectId/auto-update', auth, requireEmailVerified, async (req, res) => {
+    if (!pool) return fail(res, 503, 'Хранилище трекеров не подключено.');
+    
+    const projectId = req.params.projectId;
+    if (typeof projectId !== 'string' || projectId.length === 0 || projectId.length > 256) {
+      return fail(res, 400, 'Некорректный ID проекта.');
+    }
+
+    // Extract context from request (plan, messages, completed steps, etc.)
+    const context = req.body?.context;
+    if (typeof context !== 'object' || !context) {
+      return fail(res, 400, 'Укажите контекст для AI-обновления.');
+    }
+
+    try {
+      // Get current tracker
+      const currentResult = await pool.query(
+        'SELECT id, project_id, data, created_at, updated_at FROM project_trackers WHERE user_id = $1 AND project_id = $2',
+        [req.user.id, projectId]
+      );
+
+      let currentData = { milestones: [] };
+      if (currentResult.rows.length > 0) {
+        const row = currentResult.rows[0];
+        currentData = typeof row.data === 'object' ? row.data : { milestones: [] };
+      }
+
+      // Simple AI logic: detect completed steps from context
+      // This is a placeholder - real AI integration would analyze messages/plan
+      const updatedMilestones = Array.isArray(currentData.milestones) ? currentData.milestones : [];
+      
+      // If context contains completedSteps array, mark those tasks as completed
+      if (Array.isArray(context.completedSteps)) {
+        for (const stepText of context.completedSteps) {
+          for (const milestone of updatedMilestones) {
+            if (Array.isArray(milestone.tasks)) {
+              for (const task of milestone.tasks) {
+                // Simple matching by title similarity
+                if (task.title?.toLowerCase().includes(stepText.toLowerCase()) || 
+                    stepText.toLowerCase().includes(task.title?.toLowerCase())) {
+                  if (task.status === 'pending') {
+                    task.status = 'in_progress';
+                  } else if (task.status === 'in_progress') {
+                    task.status = 'completed';
+                    task.completedAt = Date.now();
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Update milestone statuses based on task completion
+      for (const milestone of updatedMilestones) {
+        if (Array.isArray(milestone.tasks) && milestone.tasks.length > 0) {
+          const allCompleted = milestone.tasks.every(t => t.status === 'completed');
+          const anyInProgress = milestone.tasks.some(t => t.status === 'in_progress');
+          
+          if (allCompleted) {
+            milestone.status = 'completed';
+          } else if (anyInProgress) {
+            milestone.status = 'in_progress';
+          }
+        }
+      }
+
+      const data = { milestones: updatedMilestones };
+
+      // Save updated tracker
+      const result = await pool.query(
+        `INSERT INTO project_trackers (user_id, project_id, data)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, project_id)
+         DO UPDATE SET data = $3, updated_at = NOW()
+         RETURNING id, project_id, data, created_at, updated_at`,
+        [req.user.id, projectId, JSON.stringify(data)]
+      );
+
+      const row = result.rows[0];
+      const savedData = typeof row.data === 'object' ? row.data : { milestones: [] };
+
+      res.json({
+        projectId: row.project_id,
+        milestones: Array.isArray(savedData.milestones) ? savedData.milestones : [],
+        createdAt: new Date(row.created_at).getTime(),
+        updatedAt: new Date(row.updated_at).getTime(),
+        autoUpdated: true
+      });
+    } catch (error) {
+      console.error('Failed to auto-update project tracker:', error);
+      fail(res, 500, 'Не удалось автоматически обновить трекер проекта.');
+    }
+  });
+
   app.put('/v1/admin/models/:modelId', auth, ownerOnly, async (req, res) => {
     if (!modelRateStore) return fail(res, 503, 'Настройка тарифов моделей не подключена. Примените миграцию 008_model_rates.sql и перезапустите API.');
     const modelId = req.params.modelId;
