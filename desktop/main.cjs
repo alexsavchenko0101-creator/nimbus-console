@@ -23,31 +23,16 @@ let appUpdateAvailable = false;
 let appUpdateDownloaded = false;
 let appUpdateVersion = '';
 
+// Встроенное обновление electron-updater отключено полностью для macOS
+// из-за ошибок проверки подписи кода. Вместо этого используется ручная
+// загрузка DMG через downloadNimbusUpdate.
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.allowPrerelease = false;
 
-// Отключить проверку подписи для разработки
-if (!app.isPackaged) {
-  autoUpdater.forceDevUpdateConfig = true;
-}
-
-// Отключить проверку подписи для macOS (нет сертификата разработчика)
-if (process.platform === 'darwin') {
-  process.env.ELECTRON_UPDATER_ALLOW_UNSIGNED = '1';
-}
-
-// Явно указываем URL для проверки обновлений на GitHub
-if (app.isPackaged && process.platform === 'darwin') {
-  autoUpdater.setFeedURL({
-    provider: 'github',
-    owner: 'alexsavchenko0101-creator',
-    repo: 'nimbus-console'
-  });
-}
-
 function supportsInAppUpdate() {
-  return app.isPackaged && process.platform === 'darwin';
+  // Встроенная установка отключена - только ручная загрузка DMG
+  return false;
 }
 
 function sendAppUpdateEvent(payload) {
