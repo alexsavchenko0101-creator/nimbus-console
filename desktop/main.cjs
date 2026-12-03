@@ -30,6 +30,10 @@ autoUpdater.allowPrerelease = false;
 // Отключить проверку подписи для разработки
 if (!app.isPackaged) {
   autoUpdater.forceDevUpdateConfig = true;
+}
+
+// Отключить проверку подписи для macOS (нет сертификата разработчика)
+if (process.platform === 'darwin') {
   process.env.ELECTRON_UPDATER_ALLOW_UNSIGNED = '1';
 }
 
