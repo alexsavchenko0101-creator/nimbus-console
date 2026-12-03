@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import ProjectTracker from './ProjectTracker.jsx';
+import FileTree from './FileTree.jsx';
 import './design-system.css';
 import './nimbus-pro.css';
 import './chat-pro.css';
@@ -2455,6 +2456,8 @@ function App() {
             </form>
           </div>
         </section>
+
+        {showFiles && selectedProject && selectedProject.mode === 'local' && <FileTree project={selectedProject} onClose={() => setShowFiles(false)} />}
 
         {showFiles && selectedProject && selectedProject.mode !== 'local' && <aside className="files-drawer">
           <header className="files-drawer-head"><div><span className="eyebrow">ПРОЕКТ</span><h2>Файлы</h2></div><button className="icon-button" onClick={() => setShowFiles(false)} aria-label="Закрыть файлы"><Icon name="close" size={17}/></button></header>

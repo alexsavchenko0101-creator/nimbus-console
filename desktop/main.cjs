@@ -4,7 +4,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { createServer } = require('node:net');
 const { join } = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
-const { chmod, access, readFile, writeFile, unlink, mkdir, stat, appendFile, open, rename } = require('node:fs/promises');
+const { chmod, access, readFile, writeFile, unlink, mkdir, stat, appendFile, open, rename, readdir, realpath } = require('node:fs/promises');
 const { constants } = require('node:fs');
 
 app.name = 'Nimbus Console';
@@ -474,6 +474,51 @@ ipcMain.handle('nimbus:create-project-directory', async (event, rawName) => {
     throw new Error(`Не удалось создать папку проекта: ${error.message}`);
   }
   return projectPath;
+});
+
+ipcMain.handle('nimbus:read-project-directory', async (event, { projectPath, path = '' } = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может читать локальные файлы.');
+  if (typeof projectPath !== 'string' || !projectPath.startsWith('/') || /[\0\r\n]/.test(projectPath)) throw new Error('Выберите локальный проект.');
+  if (typeof path !== 'string' || path.length > 2048 || /[\0\r\n]/.test(path) || path.startsWith('/')) throw new Error('Используйте относительный путь внутри проекта.');
+
+  const root = await realpath(projectPath);
+  const target = join(root, path || '.');
+  const resolved = await realpath(target).catch(() => null);
+
+  if (!resolved || !resolved.startsWith(root + '/') && resolved !== root) {
+    throw new Error('Путь находится вне проекта.');
+  }
+
+  const targetStat = await stat(resolved);
+  if (!targetStat.isDirectory()) throw new Error('Путь не является папкой.');
+
+  const entries = await readdir(resolved, { withFileTypes: true });
+  const ignored = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'vendor', '.turbo', '__pycache__', '.venv', 'venv']);
+  const result = [];
+
+  const isSensitive = (name) => {
+    return /^\.env(?:$|\.(?!example$|sample$|template$))/i.test(name)
+      || /(?:private.?key|credential|secret)/i.test(name)
+      || /\.(?:pem|p12|pfx|key)$/i.test(name)
+      || ['.ssh', '.aws', '.npmrc', '.pypirc', '.netrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].includes(name.toLowerCase());
+  };
+
+  for (const entry of entries) {
+    if (ignored.has(entry.name) || isSensitive(entry.name)) continue;
+    result.push({
+      name: entry.name,
+      type: entry.isDirectory() ? 'directory' : 'file',
+      isHidden: entry.name.startsWith('.')
+    });
+    if (result.length >= 500) break;
+  }
+
+  result.sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+    return a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+  });
+
+  return result;
 });
 
 ipcMain.handle('nimbus:open-claude-terminal', async (event, { projectPath, model } = {}) => {

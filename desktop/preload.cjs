@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('nimbusDesktop', Object.freeze({
   },
   selectProjectDirectory: () => ipcRenderer.invoke('nimbus:select-project-directory'),
   createProjectDirectory: name => ipcRenderer.invoke('nimbus:create-project-directory', name),
+  readProjectDirectory: (projectPath, path) => ipcRenderer.invoke('nimbus:read-project-directory', { projectPath, path }),
   login: credentials => ipcRenderer.invoke('nimbus:login', credentials),
   register: credentials => ipcRenderer.invoke('nimbus:register', credentials),
   logout: () => ipcRenderer.invoke('nimbus:logout'),

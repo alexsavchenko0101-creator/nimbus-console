@@ -2027,14 +2027,12 @@ async function startLocalAgentTurn(record, userText, images = [], isRetry = fals
   scheduleChatSave();
   let failed = false;
   try {
-    let reachedToolLimit = true;
-    let toolIterations = 0;
     let continuationCount = 0;
     const requestOptions = record.chatOnly ? {
         tools: [],
         system: 'You are Nimbus, a helpful assistant accessed through the Nimbus model gateway. This conversation is not attached to a project. Answer questions and discuss ideas, but do not claim to inspect or change files, execute commands, or use tools. If the user needs project work, explain that they can create or open a project in Nimbus.'
       } : {};
-    for (let iteration = 0; iteration < 35; iteration++) {
+    while (!controller.signal.aborted) {
       await compactLocalAgentContext(record, controller.signal, requestOptions);
       const response = await readApinetMessage(record, controller.signal, requestOptions);
       record.chat.apiMessages.push({ role: 'assistant', content: response.blocks });
@@ -2050,18 +2048,9 @@ async function startLocalAgentTurn(record, userText, images = [], isRetry = fals
           continue;
         }
         appendLocalAssistantText(record, '\n\nАвтоматическое продолжение достигло лимита в 5 частей. Напишите «продолжи», чтобы получить следующую часть.');
-        reachedToolLimit = false;
         break;
       }
-      if (!calls.length || response.stopReason !== 'tool_use') { reachedToolLimit = false; break; }
-      if (toolIterations >= 30) {
-        const limitResults = calls.map(call => ({ type: 'tool_result', tool_use_id: call.id, content: 'Инструмент не запускался: достигнут лимит в 30 шагов инструментов за один ответ.' }));
-        record.chat.apiMessages.push({ role: 'user', content: limitResults });
-        appendLocalAssistantText(record, '\n\nNimbus остановил автоматический цикл после 30 шагов инструментов. Напишите «продолжай», чтобы завершить оставшуюся часть задачи.');
-        reachedToolLimit = false;
-        break;
-      }
-      toolIterations++;
+      if (!calls.length || response.stopReason !== 'tool_use') break;
       const results = [];
       let terminalToolFailure = '';
       for (const call of calls) {
@@ -2083,11 +2072,9 @@ async function startLocalAgentTurn(record, userText, images = [], isRetry = fals
         record.chat.apiMessages.push({ role: 'assistant', content: [{ type: 'text', text: explanation }] });
         appendLocalAssistantText(record, explanation);
         scheduleChatSave();
-        reachedToolLimit = false;
         break;
       }
     }
-    if (reachedToolLimit && !controller.signal.aborted) appendLocalAssistantText(record, '\n\nNimbus остановил автоматический цикл после 30 шагов инструментов. Напишите «продолжай», чтобы завершить оставшуюся часть задачи.');
     if (controller.signal.aborted) sendChatRecord(record, { type: 'done', messageId: record.currentAssistantMessageId, stopped: true });
     else sendChatRecord(record, { type: 'done', messageId: record.currentAssistantMessageId });
   } catch (error) {
