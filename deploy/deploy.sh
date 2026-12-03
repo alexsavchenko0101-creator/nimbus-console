@@ -1,10 +1,10 @@
 #!/bin/bash
 # Nimbus Console Deployment Script
-# Usage: ./deploy.sh [hostname]
+# Usage: ./deploy.sh [server-ip]
 
 set -e
 
-HOST="${1:-subsplay.live}"
+HOST="${1:-195.208.119.207}"
 REMOTE_USER="${REMOTE_USER:-root}"
 REMOTE_PATH="/var/www/nimbus-console"
 LOCAL_PATH="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,17 +32,22 @@ npm run build
 echo "✓ Build complete"
 echo ""
 
+# Stage only committed project files plus the fresh frontend build.
+DEPLOY_TMP="$(mktemp -d)"
+trap 'rm -rf "$DEPLOY_TMP"' EXIT
+git archive HEAD | tar -x -C "$DEPLOY_TMP"
+cp -R "$LOCAL_PATH/dist" "$DEPLOY_TMP/dist"
+
 # Sync files
 echo "→ Syncing files to server..."
-rsync -avz --delete \
+rsync -avz \
   --exclude 'node_modules' \
   --exclude 'release' \
-  --exclude '.git' \
-  --exclude '.claude' \
+  --exclude 'releases' \
   --exclude 'desktop/staging' \
   --exclude '.DS_Store' \
   --progress \
-  "$LOCAL_PATH/" "$REMOTE_USER@$HOST:$REMOTE_PATH/"
+  "$DEPLOY_TMP/" "$REMOTE_USER@$HOST:$REMOTE_PATH/"
 echo "✓ Files synced"
 echo ""
 

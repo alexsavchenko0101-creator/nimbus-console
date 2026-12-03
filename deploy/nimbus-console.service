@@ -1,6 +1,6 @@
 [Unit]
 Description=Nimbus Console Server
-Documentation=https://github.com/yourusername/nimbus-console
+Documentation=https://github.com/alexsavchenko0101-creator/nimbus-console
 After=network.target
 
 [Service]

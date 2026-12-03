@@ -147,7 +147,7 @@ curl -I https://nimbus.yourdomain.com/install.sh
 ## 📞 Поддержка
 
 - **Документация:** https://nimbus.yourdomain.com/docs
-- **GitHub Issues:** https://github.com/yourusername/nimbus-console/issues
+- **GitHub Issues:** https://github.com/alexsavchenko0101-creator/nimbus-console/issues
 - **Email:** support@yourdomain.com
 
 ---
