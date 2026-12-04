@@ -14,7 +14,7 @@ import './model-pricing.css';
 import './project-tracker.css';
 import './progress-tracker-modal.css';
 
-const CURRENT_VERSION = '0.9.9';
+const CURRENT_VERSION = '0.9.10';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));

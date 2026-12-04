@@ -266,6 +266,25 @@
   line-height: 1.5;
 }
 
+.tracker-agent-progress {
+  color: var(--color-text-secondary, #b0b4ba);
+  font-size: 0.875rem;
+}
+
+.tracker-agent-report {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0 0 1rem;
+}
+
+.tracker-agent-report-title {
+  color: var(--color-text-tertiary, #72767e);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .tracker-agent-error {
   color: #ffb4ad;
   background: rgba(255, 80, 80, 0.08);

@@ -233,18 +233,22 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentMessage, setAgentMessage] = useState('');
   const [agentError, setAgentError] = useState('');
+  const [agentReport, setAgentReport] = useState(() => readProgress(projectId).analysis || '');
+  const [agentReportAt, setAgentReportAt] = useState(() => readProgress(projectId).analysisAt || null);
 
   useEffect(() => {
     if (!storageKey) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify({
         tasks: taskList,
-        content: Object.fromEntries(contentList.map(item => [item.id, item.status]))
+        content: Object.fromEntries(contentList.map(item => [item.id, item.status])),
+        analysis: agentReport,
+        analysisAt: agentReportAt
       }));
     } catch (error) {
       console.error('Не удалось сохранить прогресс трекера:', error);
     }
-  }, [storageKey, taskList, contentList]);
+  }, [storageKey, taskList, contentList, agentReport, agentReportAt]);
 
   const runTrackerAgent = async () => {
     if (!projectId || agentBusy) return;
@@ -270,9 +274,14 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
           }
           return next;
         });
-        setAgentMessage(`${payload.summary || 'Анализ завершён.'}\nИзменений задач: ${payload.changes.length}.`);
+        const report = `${payload.summary || 'Анализ завершён.'}\n\nИзменений задач: ${payload.changes.length}.`;
+        setAgentReport(report);
+        setAgentReportAt(Date.now());
+        setAgentMessage(`Анализ завершён · изменений задач: ${payload.changes.length}`);
       } else {
-        setAgentMessage(payload.summary || 'Агент завершил анализ. Изменения в трекере не потребовались.');
+        setAgentReport(payload.summary || 'Анализ завершён. Изменения в трекере не потребовались.');
+        setAgentReportAt(Date.now());
+        setAgentMessage('Анализ проекта завершён · задачи не менялись');
       }
     } catch (error) {
       setAgentError(error.message || 'Не удалось запустить агента трекера.');
@@ -409,12 +418,12 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
                   onChange={event => setAgentInstruction(event.target.value)}
                   onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); runTrackerAgent(); } }}
                   maxLength={4000}
-                  placeholder="Поручение агенту (необязательно)"
-                  aria-label="Поручение агенту трекера"
+                  placeholder="Уточнить анализ или дать поручение…"
+                  aria-label="Уточнение анализа или поручение агенту трекера"
                   disabled={agentBusy}
                 />
-                <button type="button" className="button button-primary tracker-agent-button" onClick={runTrackerAgent} disabled={agentBusy || !projectId || !trackerAgentAvailable} title={trackerAgentAvailable ? 'Агент проверит локальные файлы и git-состояние проекта' : 'AI-агент трекера пока работает только с локальными проектами'}>
-                  {agentBusy ? 'Анализ…' : 'Агент'}
+                <button type="button" className="button button-primary tracker-agent-button" onClick={runTrackerAgent} disabled={agentBusy || !projectId || !trackerAgentAvailable} title={trackerAgentAvailable ? 'Проверить структуру, реализацию, прогресс и риски проекта' : 'AI-агент трекера пока работает только с локальными проектами'}>
+                  {agentBusy ? 'Анализ…' : 'Анализ проекта'}
                 </button>
               </div>
               {selectedPhase && (
@@ -427,7 +436,10 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
               )}
             </div>
             {!trackerAgentAvailable && <div className="tracker-agent-result">AI-агент доступен для локальных проектов. Задачи и статусы удалённого проекта по-прежнему можно вести вручную.</div>}
-            {(agentMessage || agentError) && <div className={`tracker-agent-result${agentError ? ' tracker-agent-error' : ''}`} role="status">{agentError || agentMessage}</div>}
+            {agentBusy && agentMessage && <div className="tracker-agent-progress" role="status">{agentMessage}</div>}
+            {agentError && <div className="tracker-agent-result tracker-agent-error" role="alert">{agentError}</div>}
+            {agentMessage && !agentBusy && <div className="tracker-agent-progress" role="status">{agentMessage}</div>}
+            {agentReport && <div className="tracker-agent-report"><div className="tracker-agent-report-title">Результат анализа{agentReportAt ? ` · ${new Date(agentReportAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}</div><div className="tracker-agent-result">{agentReport}</div></div>}
             
             {/* Фильтры */}
             <div className="tracker-filters">
