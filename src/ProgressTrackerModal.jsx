@@ -219,7 +219,7 @@ function ContentItem({ item, onStatusChange }) {
 }
 
 // Основной компонент модального окна
-export default function ProgressTrackerModal({ project, onClose }) {
+export default function ProgressTrackerModal({ project, model, onClose }) {
   const projectId = project?.id == null ? '' : String(project.id);
   const trackerAgentAvailable = project?.mode === 'local';
   const storageKey = projectId ? `${STORAGE_PREFIX}${encodeURIComponent(projectId)}` : null;
@@ -255,7 +255,7 @@ export default function ProgressTrackerModal({ project, onClose }) {
       const response = await fetch('/api/tracker/agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId, instruction: agentInstruction, tasks: taskList, phases })
+        body: JSON.stringify({ projectId, model, instruction: agentInstruction, tasks: taskList, phases })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `Ошибка агента (${response.status})`);
