@@ -263,10 +263,17 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `Ошибка агента (${response.status})`);
-      if (Array.isArray(payload.changes) && payload.changes.length) {
+      const summary = typeof payload.summary === 'string' ? payload.summary.trim() : '';
+      const changes = Array.isArray(payload.changes) ? payload.changes : [];
+
+      if (!summary && !changes.length) {
+        throw new Error('Агент не вернул анализ и не создал задачи. Попробуйте снова с уточнённым запросом.');
+      }
+
+      if (changes.length) {
         setTaskList(current => {
           const next = [...current];
-          for (const change of payload.changes) {
+          for (const change of changes) {
             if (!change?.task?.id) continue;
             const index = next.findIndex(task => task.id === change.task.id);
             if (change.type === 'create' && index < 0) next.push(change.task);
@@ -274,14 +281,20 @@ export default function ProgressTrackerModal({ project, model, onClose }) {
           }
           return next;
         });
-        const report = `${payload.summary || 'Анализ завершён.'}\n\nИзменений задач: ${payload.changes.length}.`;
-        setAgentReport(report);
+        const addedCount = changes.filter(ch => ch.type === 'create').length;
+        const updatedCount = changes.filter(ch => ch.type === 'update').length;
+        const changeSummary = [
+          addedCount && `добавлено ${addedCount}`,
+          updatedCount && `обновлено ${updatedCount}`
+        ].filter(Boolean).join(', ');
+        const report = summary || `Агент изменил задачи: ${changeSummary}.`;
+        setAgentReport(`${report}\n\n**Изменения задач:** ${changeSummary}`);
         setAgentReportAt(Date.now());
-        setAgentMessage(`Анализ завершён · изменений задач: ${payload.changes.length}`);
+        setAgentMessage(`Анализ завершён · ${changeSummary}`);
       } else {
-        setAgentReport(payload.summary || 'Анализ завершён. Изменения в трекере не потребовались.');
+        setAgentReport(summary);
         setAgentReportAt(Date.now());
-        setAgentMessage('Анализ проекта завершён · задачи не менялись');
+        setAgentMessage('Анализ проекта завершён · задачи не изменены');
       }
     } catch (error) {
       setAgentError(error.message || 'Не удалось запустить агента трекера.');
