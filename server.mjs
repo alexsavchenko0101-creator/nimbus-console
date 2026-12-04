@@ -813,6 +813,10 @@ app.post('/api/tracker/agent', guardLocal, async (req, res) => {
   if (!tasks.length) return res.status(400).json({ error: 'В трекере нет задач для анализа.' });
   if (trackerAgentProjects.has(projectId)) return res.status(409).json({ error: 'Агент уже анализирует этот проект.' });
   trackerAgentProjects.add(projectId);
+  const timeoutId = setTimeout(() => {
+    trackerAgentProjects.delete(projectId);
+    console.warn(`Tracker agent timeout for project ${projectId}, lock released.`);
+  }, 180_000);
   try {
     const root = await realpath(project.path);
     const projectInfo = await stat(root);
@@ -833,6 +837,7 @@ app.post('/api/tracker/agent', guardLocal, async (req, res) => {
     console.error('Tracker agent failed:', error.message);
     res.status(502).json({ error: error.message || 'Не удалось запустить агента трекера.' });
   } finally {
+    clearTimeout(timeoutId);
     trackerAgentProjects.delete(projectId);
   }
 });
