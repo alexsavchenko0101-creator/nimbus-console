@@ -234,6 +234,13 @@
 .composer-disclaimer{width:min(100%,850px);margin:8px auto 0;text-align:center;color:#77796f;font-size:9px;}
 .chat-footer{height:38px;flex:none;border-color:#2d2e29;background:#1d1e1b;padding:0 22px;}
 .chat-footer span:last-child{max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* File Viewer Modal */
+.file-viewer-modal{max-width:900px;width:calc(100% - 80px);max-height:85vh;display:flex;flex-direction:column;}
+.file-viewer-content{flex:1;min-height:0;overflow-y:auto;padding:0 20px 20px;background:#1a1b18;}
+.file-viewer-loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:300px;color:#9a9b90;font-size:12px;}
+.file-viewer-code{margin:0;padding:16px;border:1px solid #3a3b35;border-radius:8px;background:#181916;color:#deded3;font:11px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;overflow-x:auto;}
+.file-viewer-path{display:flex;align-items:center;gap:7px;color:#8a8b80;font:10px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto;}
 .files-drawer{width:390px;flex:none;min-height:0;display:flex;flex-direction:column;padding:20px 16px 15px;border-left:1px solid #353630;background:#242521;overflow-y:auto;}
 .files-drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;}
 .files-drawer-head h2{margin:4px 0 0;color:#e6e6dc;font:600 17px Manrope,sans-serif;}
@@ -260,7 +267,7 @@
 @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.4;}}
 .file-tree-error{padding:4px 8px;color:#e4a397;font-size:9px;margin-top:2px;animation:shake .4s ease;}
 @keyframes shake{0%,100%{transform:translateX(0);}25%{transform:translateX(-4px);}75%{transform:translateX(4px);}}
-.file-tree-children{width:100%;animation:expandDown .25s cubic-bezier(0.4,0,0.2,1);transform-origin:top;}
+.file-tree-children{width:100%;padding-left:14px;animation:expandDown .25s cubic-bezier(0.4,0,0.2,1);transform-origin:top;}
 @keyframes expandDown{from{opacity:0;transform:scaleY(0.9);}to{opacity:1;transform:scaleY(1);}}
 .file-tree-empty{padding:8px 12px;color:#74766d;font-size:10px;font-style:italic;animation:fadeIn .4s ease;}
 .file-notice{padding:10px 12px;margin:8px 0;border:1px solid #3b3c35;border-radius:7px;background:#242520;color:#c9c9bf;font-size:10px;line-height:1.5;}

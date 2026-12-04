@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, session, safeStorage, shell }
 const { autoUpdater } = require('electron-updater');
 const { spawn, spawnSync } = require('node:child_process');
 const { createServer } = require('node:net');
-const { join } = require('node:path');
+const { join, relative, sep } = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { chmod, access, readFile, writeFile, unlink, mkdir, stat, appendFile, open, rename, readdir, realpath } = require('node:fs/promises');
 const { constants } = require('node:fs');
@@ -493,21 +493,58 @@ ipcMain.handle('nimbus:read-project-directory', async (event, { projectPath, pat
   };
 
   for (const entry of entries) {
-    if (ignored.has(entry.name) || isSensitive(entry.name)) continue;
+    if (ignored.has(entry.name) || isSensitive(entry.name) || entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) continue;
     result.push({
       name: entry.name,
-      type: entry.isDirectory() ? 'directory' : 'file',
+      isDirectory: entry.isDirectory(),
       isHidden: entry.name.startsWith('.')
     });
     if (result.length >= 500) break;
   }
 
   result.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
     return a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
   });
 
   return result;
+});
+
+ipcMain.handle('nimbus:read-project-file', async (event, { projectPath, path } = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Только окно Nimbus может читать локальные файлы.');
+  if (typeof projectPath !== 'string' || !projectPath.startsWith('/') || /[\0\r\n]/.test(projectPath)) throw new Error('Выберите локальный проект.');
+  if (typeof path !== 'string' || !path || path.length > 2048 || /[\0\r\n]/.test(path) || path.startsWith('/')) throw new Error('Используйте относительный путь внутри проекта.');
+
+  const root = await realpath(projectPath);
+  const target = join(root, path);
+  const resolved = await realpath(target).catch(() => null);
+
+  if (!resolved || !resolved.startsWith(root + '/') && resolved !== root) {
+    throw new Error('Путь находится вне проекта.');
+  }
+
+  const targetStat = await stat(resolved);
+  if (!targetStat.isFile()) throw new Error('Путь не является файлом.');
+
+  const isSensitive = (name) => {
+    return /^\.env(?:$|\.(?!example$|sample$|template$))/i.test(name)
+      || /(?:private.?key|credential|secret)/i.test(name)
+      || /\.(?:pem|p12|pfx|key)$/i.test(name)
+      || ['.npmrc', '.pypirc', '.netrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].includes(name.toLowerCase());
+  };
+
+  if (relative(root, resolved).split(sep).some(isSensitive)) {
+    throw new Error('Файл может содержать конфиденциальные данные и недоступен для чтения.');
+  }
+
+  if (targetStat.size > 10 * 1024 * 1024) {
+    throw new Error('Файл слишком большой (максимум 10 МБ).');
+  }
+
+  const fileBuffer = await readFile(resolved);
+  if (fileBuffer.includes(0)) throw new Error('Похоже, это бинарный файл. Его нельзя просмотреть как текст.');
+  const content = fileBuffer.toString('utf8');
+  return { content, size: targetStat.size, path };
 });
 
 ipcMain.handle('nimbus:open-claude-terminal', async (event, { projectPath, model } = {}) => {

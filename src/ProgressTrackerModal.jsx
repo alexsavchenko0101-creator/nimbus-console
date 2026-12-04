@@ -1,9 +1,64 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { phases, tasks as initialTasks, content as initialContent } from '../nimbus-tracker-data.js';
 
-// Импорт данных трекера
-const { phases, tasks, content } = typeof window !== 'undefined' && window.trackerData 
-  ? window.trackerData 
-  : require('../nimbus-tracker-data.js');
+const STORAGE_PREFIX = 'nimbus-launch-tracker:v2:';
+const LEGACY_STORAGE_KEY = 'nimbus-launch-tracker:v1';
+const LEGACY_MIGRATION_KEY = 'nimbus-launch-tracker:v1:migrated-to-project';
+const TASK_STATUSES = ['todo', 'in-progress', 'done'];
+const CONTENT_STATUSES = ['idea', 'planned', 'in-progress', 'done'];
+
+function parseProgress(value) {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readProgress(projectId) {
+  if (!projectId) return {};
+
+  const projectStorageKey = `${STORAGE_PREFIX}${encodeURIComponent(projectId)}`;
+  try {
+    const saved = localStorage.getItem(projectStorageKey);
+    if (saved !== null) return parseProgress(saved);
+
+    // The old tracker was global. Assign that one-time state to the first
+    // project opened after upgrade so the remaining projects start clean.
+    if (!localStorage.getItem(LEGACY_MIGRATION_KEY)) {
+      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy !== null) {
+        const progress = parseProgress(legacy);
+        localStorage.setItem(projectStorageKey, JSON.stringify(progress));
+        localStorage.setItem(LEGACY_MIGRATION_KEY, projectId);
+        return progress;
+      }
+    }
+  } catch {
+    return {};
+  }
+
+  return {};
+}
+
+function restoreStatuses(items, savedStatuses, validStatuses) {
+  return items.map(item => ({
+    ...item,
+    status: validStatuses.includes(savedStatuses?.[item.id]) ? savedStatuses[item.id] : item.status
+  }));
+}
+
+function restoreTasks(progress) {
+  if (Array.isArray(progress?.tasks)) {
+    const savedById = new Map(progress.tasks.filter(task => task && typeof task.id === 'string').map(task => [task.id, task]));
+    return [
+      ...initialTasks.map(task => ({ ...task, ...(savedById.get(task.id) || {}) })),
+      ...progress.tasks.filter(task => task && typeof task.id === 'string' && !initialTasks.some(base => base.id === task.id))
+    ];
+  }
+  return restoreStatuses(initialTasks, progress?.tasks, TASK_STATUSES);
+}
 
 // Icon component (используется из main.jsx)
 const Icon = ({ name, size = 18 }) => {
@@ -22,39 +77,49 @@ const Icon = ({ name, size = 18 }) => {
 
 // Вычисление прогресса задач для фазы
 function calculatePhaseProgress(phaseId, tasksList) {
-  const phaseTasks = tasksList.filter(t => t.phase === phaseId);
+  const phaseTasks = tasksList.filter(task => task.phase === phaseId);
   if (phaseTasks.length === 0) return 0;
   const completedTasks = phaseTasks.filter(t => t.status === 'done').length;
   return Math.round((completedTasks / phaseTasks.length) * 100);
 }
 
 // Статус фазы на основе дат
-function getPhaseStatus(phase) {
-  const now = new Date();
-  const start = new Date(phase.start);
-  const end = new Date(phase.end);
-  
-  if (now < start) return 'upcoming';
-  if (now > end) return 'completed';
+function parseLocalDate(dateString) {
+  const [year, month, day] = dateString.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function getPhaseStatus(phase, progress) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const start = parseLocalDate(phase.start);
+  const endExclusive = parseLocalDate(phase.end);
+  endExclusive.setDate(endExclusive.getDate() + 1);
+
+  if (progress === 100) return 'completed';
+  if (today < start) return 'upcoming';
+  if (today >= endExclusive) return 'overdue';
   return 'active';
 }
 
 // Форматирование даты
 function formatDate(dateStr) {
-  const date = new Date(dateStr);
+  const date = parseLocalDate(dateStr);
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
 // Компонент карточки фазы
-function PhaseCard({ phase, onSelect, isSelected }) {
-  const progress = calculatePhaseProgress(phase.id, tasks);
-  const status = getPhaseStatus(phase);
-  const phaseTasks = tasks.filter(t => t.phase === phase.id);
+function PhaseCard({ phase, tasksList, onSelect, isSelected }) {
+  const progress = calculatePhaseProgress(phase.id, tasksList);
+  const status = getPhaseStatus(phase, progress);
+  const phaseTasks = tasksList.filter(task => task.phase === phase.id);
   const completedCount = phaseTasks.filter(t => t.status === 'done').length;
   
   return (
     <button 
+      type="button"
       className={`tracker-phase-card tracker-phase-${status} ${isSelected ? 'tracker-phase-selected' : ''}`}
+      aria-pressed={isSelected}
       onClick={() => onSelect(phase.id)}
     >
       <div className="tracker-phase-header">
@@ -78,7 +143,7 @@ function PhaseCard({ phase, onSelect, isSelected }) {
 }
 
 // Компонент задачи
-function TaskItem({ task }) {
+function TaskItem({ task, onStatusChange }) {
   const priorityLabels = { P0: 'Критично', P1: 'Высокий', P2: 'Средний' };
   const statusLabels = { todo: 'К выполнению', done: 'Завершено', 'in-progress': 'В работе' };
   
@@ -102,9 +167,17 @@ function TaskItem({ task }) {
         </div>
         <p className="tracker-task-description">{task.description}</p>
         <div className="tracker-task-footer">
-          <span className={`tracker-task-status tracker-status-${task.status}`}>
-            {statusLabels[task.status] || task.status}
-          </span>
+          <label className="tracker-task-status-label">
+            <span className="sr-only">Статус задачи {task.id}</span>
+            <select
+              className={`tracker-task-status tracker-status-${task.status}`}
+              value={task.status}
+              onChange={event => onStatusChange(task.id, event.target.value)}
+              aria-label={`Статус задачи ${task.id}`}
+            >
+              {TASK_STATUSES.map(status => <option key={status} value={status}>{statusLabels[status]}</option>)}
+            </select>
+          </label>
           {task.due && (
             <span className="tracker-task-due">
               <Icon name="calendar" size={12}/>
@@ -117,26 +190,121 @@ function TaskItem({ task }) {
   );
 }
 
+function ContentItem({ item, onStatusChange }) {
+  const statusLabels = { idea: 'Идея', planned: 'Запланировано', 'in-progress': 'В работе', done: 'Готово' };
+  return (
+    <article className="tracker-content-item">
+      <div className="tracker-content-item-main">
+        <div className="tracker-content-item-heading">
+          <span className="tracker-task-id">{item.id}</span>
+          <span className="tracker-content-type">{item.type}</span>
+          {item.due && <span className="tracker-content-due">{formatDate(item.due)}</span>}
+        </div>
+        <h4>{item.title}</h4>
+        <p>{item.description}</p>
+      </div>
+      <label className="tracker-task-status-label">
+        <span className="sr-only">Статус материала {item.id}</span>
+        <select
+          className={`tracker-task-status tracker-status-${item.status}`}
+          value={item.status}
+          onChange={event => onStatusChange(item.id, event.target.value)}
+          aria-label={`Статус материала ${item.id}`}
+        >
+          {CONTENT_STATUSES.map(status => <option key={status} value={status}>{statusLabels[status]}</option>)}
+        </select>
+      </label>
+    </article>
+  );
+}
+
 // Основной компонент модального окна
-export default function ProgressTrackerModal({ onClose }) {
+export default function ProgressTrackerModal({ project, onClose }) {
+  const projectId = project?.id == null ? '' : String(project.id);
+  const trackerAgentAvailable = project?.mode === 'local';
+  const storageKey = projectId ? `${STORAGE_PREFIX}${encodeURIComponent(projectId)}` : null;
   const [selectedPhase, setSelectedPhase] = useState(null);
   const [filterStatus, setFilterStatus] = useState('all'); // all, todo, done
   const [filterPriority, setFilterPriority] = useState('all'); // all, P0, P1, P2
+  const [view, setView] = useState('tasks');
+  const [taskList, setTaskList] = useState(() => restoreTasks(readProgress(projectId)));
+  const [contentList, setContentList] = useState(() => restoreStatuses(initialContent, readProgress(projectId).content, CONTENT_STATUSES));
+  const [agentInstruction, setAgentInstruction] = useState('');
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentMessage, setAgentMessage] = useState('');
+  const [agentError, setAgentError] = useState('');
+
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        tasks: taskList,
+        content: Object.fromEntries(contentList.map(item => [item.id, item.status]))
+      }));
+    } catch (error) {
+      console.error('Не удалось сохранить прогресс трекера:', error);
+    }
+  }, [storageKey, taskList, contentList]);
+
+  const runTrackerAgent = async () => {
+    if (!projectId || agentBusy) return;
+    setAgentBusy(true);
+    setAgentError('');
+    setAgentMessage('Агент изучает состояние проекта…');
+    try {
+      const response = await fetch('/api/tracker/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, instruction: agentInstruction, tasks: taskList, phases })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || `Ошибка агента (${response.status})`);
+      if (Array.isArray(payload.changes) && payload.changes.length) {
+        setTaskList(current => {
+          const next = [...current];
+          for (const change of payload.changes) {
+            if (!change?.task?.id) continue;
+            const index = next.findIndex(task => task.id === change.task.id);
+            if (change.type === 'create' && index < 0) next.push(change.task);
+            else if (change.type === 'update' && index >= 0) next[index] = { ...next[index], ...change.task };
+          }
+          return next;
+        });
+        setAgentMessage(`${payload.summary || 'Анализ завершён.'}\nИзменений задач: ${payload.changes.length}.`);
+      } else {
+        setAgentMessage(payload.summary || 'Агент завершил анализ. Изменения в трекере не потребовались.');
+      }
+    } catch (error) {
+      setAgentError(error.message || 'Не удалось запустить агента трекера.');
+      setAgentMessage('');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const changeTaskStatus = (taskId, status) => {
+    if (!TASK_STATUSES.includes(status)) return;
+    setTaskList(current => current.map(task => task.id === taskId ? { ...task, status } : task));
+  };
+
+  const changeContentStatus = (itemId, status) => {
+    if (!CONTENT_STATUSES.includes(status)) return;
+    setContentList(current => current.map(item => item.id === itemId ? { ...item, status } : item));
+  };
   
   // Общая статистика
   const stats = useMemo(() => {
-    const totalTasks = tasks.length;
-    const completedTasks = tasks.filter(t => t.status === 'done').length;
-    const inProgressTasks = tasks.filter(t => t.status === 'in-progress').length;
-    const todoTasks = tasks.filter(t => t.status === 'todo').length;
-    const overallProgress = Math.round((completedTasks / totalTasks) * 100);
+    const totalTasks = taskList.length;
+    const completedTasks = taskList.filter(task => task.status === 'done').length;
+    const inProgressTasks = taskList.filter(task => task.status === 'in-progress').length;
+    const overallProgress = totalTasks ? Math.round((completedTasks / totalTasks) * 100) : 0;
     
-    return { totalTasks, completedTasks, inProgressTasks, todoTasks, overallProgress };
-  }, []);
+    return { totalTasks, completedTasks, inProgressTasks, overallProgress };
+  }, [taskList]);
   
   // Фильтрованные задачи
   const filteredTasks = useMemo(() => {
-    let filtered = tasks;
+    let filtered = taskList;
     
     // Фильтр по фазе
     if (selectedPhase) {
@@ -154,7 +322,7 @@ export default function ProgressTrackerModal({ onClose }) {
     }
     
     return filtered;
-  }, [selectedPhase, filterStatus, filterPriority]);
+  }, [taskList, selectedPhase, filterStatus, filterPriority]);
   
   // Группировка по lane
   const tasksByLane = useMemo(() => {
@@ -167,7 +335,8 @@ export default function ProgressTrackerModal({ onClose }) {
     return grouped;
   }, [filteredTasks]);
   
-  const selectedPhaseData = selectedPhase ? phases.find(p => p.id === selectedPhase) : null;
+  const selectedPhaseData = selectedPhase ? phases.find(phase => phase.id === selectedPhase) : null;
+  const completedContent = contentList.filter(item => item.status === 'done').length;
   
   return (
     <div className="modal-scrim tracker-scrim" onMouseDown={event => { 
@@ -176,14 +345,12 @@ export default function ProgressTrackerModal({ onClose }) {
       <section className="modal tracker-modal" role="dialog" aria-modal="true" aria-labelledby="tracker-title">
         <header className="modal-head tracker-header">
           <div>
-            <span className="eyebrow">NIMBUS LAUNCH TRACKER</span>
-            <h2 id="tracker-title">Прогресс запуска продукта</h2>
+            <span className="eyebrow">ТРЕКЕР ПРОЕКТА</span>
+            <h2 id="tracker-title">{project?.name || 'Прогресс проекта'}</h2>
             <div className="tracker-overall-progress">
               <div className="tracker-overall-stats">
                 <span className="tracker-stat-primary">{stats.overallProgress}% завершено</span>
-                <span className="tracker-stat-secondary">
-                  {stats.completedTasks} / {stats.totalTasks} задач
-                </span>
+                <span className="tracker-stat-secondary">{stats.completedTasks}/{stats.totalTasks} завершено · {stats.inProgressTasks} в работе</span>
               </div>
               <div className="tracker-overall-bar">
                 <div className="tracker-overall-fill" style={{ width: `${stats.overallProgress}%` }}/>
@@ -196,23 +363,32 @@ export default function ProgressTrackerModal({ onClose }) {
         </header>
         
         <div className="tracker-content">
-          {/* Список фаз */}
-          <div className="tracker-phases-section">
-            <h3 className="tracker-section-title">Этапы запуска</h3>
-            <div className="tracker-phases-grid">
-              {phases.map(phase => (
-                <PhaseCard 
-                  key={phase.id} 
-                  phase={phase} 
-                  onSelect={setSelectedPhase}
-                  isSelected={selectedPhase === phase.id}
-                />
-              ))}
-            </div>
+          <div className="tracker-view-tabs" role="tablist" aria-label="Раздел трекера">
+            <button type="button" role="tab" aria-selected={view === 'tasks'} className={view === 'tasks' ? 'tracker-view-tab-active' : ''} onClick={() => setView('tasks')}>
+              Задачи <span>{taskList.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={view === 'content'} className={view === 'content' ? 'tracker-view-tab-active' : ''} onClick={() => setView('content')}>
+              Контент <span>{completedContent}/{contentList.length}</span>
+            </button>
           </div>
+
+          {view === 'tasks' ? <>
+            <div className="tracker-phases-section">
+              <h3 className="tracker-section-title">Этапы запуска</h3>
+              <div className="tracker-phases-grid">
+                {phases.map(phase => (
+                  <PhaseCard
+                    key={phase.id}
+                    phase={phase}
+                    tasksList={taskList}
+                    onSelect={setSelectedPhase}
+                    isSelected={selectedPhase === phase.id}
+                  />
+                ))}
+              </div>
+            </div>
           
-          {/* Детали выбранной фазы или все задачи */}
-          <div className="tracker-tasks-section">
+            <div className="tracker-tasks-section">
             <div className="tracker-tasks-header">
               <div>
                 {selectedPhaseData ? (
@@ -226,6 +402,21 @@ export default function ProgressTrackerModal({ onClose }) {
                   <h3 className="tracker-section-title">Все задачи</h3>
                 )}
               </div>
+              <div className="tracker-agent-actions">
+                <input
+                  className="tracker-agent-input"
+                  value={agentInstruction}
+                  onChange={event => setAgentInstruction(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); runTrackerAgent(); } }}
+                  maxLength={4000}
+                  placeholder="Поручение агенту (необязательно)"
+                  aria-label="Поручение агенту трекера"
+                  disabled={agentBusy}
+                />
+                <button type="button" className="button button-primary tracker-agent-button" onClick={runTrackerAgent} disabled={agentBusy || !projectId || !trackerAgentAvailable} title={trackerAgentAvailable ? 'Агент проверит локальные файлы и git-состояние проекта' : 'AI-агент трекера пока работает только с локальными проектами'}>
+                  {agentBusy ? 'Анализ…' : 'Агент'}
+                </button>
+              </div>
               {selectedPhase && (
                 <button 
                   className="text-button" 
@@ -235,6 +426,8 @@ export default function ProgressTrackerModal({ onClose }) {
                 </button>
               )}
             </div>
+            {!trackerAgentAvailable && <div className="tracker-agent-result">AI-агент доступен для локальных проектов. Задачи и статусы удалённого проекта по-прежнему можно вести вручную.</div>}
+            {(agentMessage || agentError) && <div className={`tracker-agent-result${agentError ? ' tracker-agent-error' : ''}`} role="status">{agentError || agentMessage}</div>}
             
             {/* Фильтры */}
             <div className="tracker-filters">
@@ -277,7 +470,7 @@ export default function ProgressTrackerModal({ onClose }) {
                     </h4>
                     <div className="tracker-tasks-list">
                       {laneTasks.map(task => (
-                        <TaskItem key={task.id} task={task}/>
+                        <TaskItem key={task.id} task={task} onStatusChange={changeTaskStatus}/>
                       ))}
                     </div>
                   </div>
@@ -290,7 +483,18 @@ export default function ProgressTrackerModal({ onClose }) {
                 </div>
               )}
             </div>
-          </div>
+            </div>
+          </> : <section className="tracker-content-section">
+            <div className="tracker-tasks-header">
+              <div>
+                <h3 className="tracker-section-title">Материалы к запуску</h3>
+                <p className="tracker-phase-goal">Отмечайте идеи и готовность публикаций. Статусы сохраняются на этом устройстве.</p>
+              </div>
+            </div>
+            <div className="tracker-content-list">
+              {contentList.map(item => <ContentItem key={item.id} item={item} onStatusChange={changeContentStatus}/>) }
+            </div>
+          </section>}
         </div>
         
         <footer className="modal-foot tracker-footer">

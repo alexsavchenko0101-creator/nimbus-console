@@ -36,6 +36,24 @@
   position: relative;
 }
 
+.workspace-quick-actions {
+  position: absolute;
+  z-index: 20;
+  top: 12px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  pointer-events: auto;
+}
+
+.workspace-quick-actions .project-files-toggle {
+  min-width: 88px;
+  justify-content: center;
+  font-size: 11px;
+  cursor: pointer;
+}
+
 /* ========================================
    CHAT WORKSPACE
    ======================================== */

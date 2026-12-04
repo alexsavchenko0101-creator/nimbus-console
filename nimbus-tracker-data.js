@@ -227,7 +227,4 @@ const content = [
   {id:'YT006', title:'Что нового в Nimbus 1.1', description:'Обзор обновлений и новых функций после релиза.', type:'Видео', status:'idea', due:'2027-05-01', url:''}
 ];
 
-// Экспорт для использования в tracker
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { phases, tasks, content };
-}
+export { phases, tasks, content };

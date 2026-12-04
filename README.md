@@ -31,6 +31,23 @@ npm run desktop:mac
 
 The app never asks users for an APINET key. The hosted service requires PostgreSQL, `APINET_API_KEY`, owner bootstrap credentials, applied SQL migrations, model-rate configuration, and HTTPS. The API includes a Docker Compose deployment and SSH helper; see [hosted API setup](services/nimbus-api/README.md).
 
+## Installing the unsigned app
+
+The DMG build is not code-signed or notarized. macOS Gatekeeper will block the app with a "damaged" error. To install and run Nimbus Console:
+
+1. Download and open the DMG, then drag **Nimbus Console** to Applications.
+2. Remove the quarantine attribute that marks the app as downloaded from the internet:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Nimbus\ Console.app
+```
+
+3. **Right-click** (or Control-click) on **Nimbus Console.app** in Applications and choose **Open**.
+4. macOS will show a warning that the app is from an unidentified developer. Click **Open** to confirm.
+5. The app will launch and remember this choice for future runs.
+
+The `xattr -dr` command removes the quarantine flag recursively from all files in the app bundle. This is required because macOS marks unsigned apps downloaded from the internet as "damaged" and blocks them even with right-click → Open.
+
 ## Pilot onboarding
 
 1. Deploy the hosted Nimbus API and apply its migrations.

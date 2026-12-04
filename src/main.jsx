@@ -4,14 +4,17 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import ProjectTracker from './ProjectTracker.jsx';
 import FileTree from './FileTree.jsx';
+import ProgressTrackerModal from './ProgressTrackerModal.jsx';
 import './design-system.css';
 import './nimbus-pro.css';
 import './chat-pro.css';
+import './project-files.css';
 import './auth.css';
 import './model-pricing.css';
 import './project-tracker.css';
+import './progress-tracker-modal.css';
 
-const CURRENT_VERSION = '0.8.7';
+const CURRENT_VERSION = '0.9.9';
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -77,6 +80,7 @@ const Icon = ({ name, size = 18, ...props }) => {
     route: <><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h3a4 4 0 0 0 4-4v-4a4 4 0 0 1 4-4"/></>,
     folder: <><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/></>,
     folderOpen: <><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v1"/><path d="M3 10h18l-2 9H5l-2-9Z"/><path d="M3 10V7"/></>,
+    target: <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></>,
     spark: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-2-5.8L4 11l6-2.2L12 3Z"/><path d="m19 14 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z"/></>,
     copy: <><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></>,
     lock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></>,
@@ -1124,6 +1128,7 @@ function App() {
   const [chatActivity, setChatActivity] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
+  const [progressTrackerProject, setProgressTrackerProject] = useState(null);
   const [collapsedChatGroups, setCollapsedChatGroups] = useState(new Set());
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
@@ -2273,6 +2278,7 @@ function App() {
         <button className="rail-nav-button" aria-label="Проекты" title="Проекты" onClick={() => document.getElementById('projects-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="folderOpen" size={19}/></button>
         <button className="rail-nav-button" aria-label="Чаты" title="Чаты" onClick={() => document.getElementById('chats-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="message" size={19}/></button>
         <button className="rail-nav-button" aria-label="Серверы" title="Серверы" onClick={() => document.getElementById('servers-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="server" size={19}/></button>
+        <button className="rail-nav-button" aria-label={selectedProject ? `Трекер проекта ${selectedProject.name}` : 'Выберите проект для трекера'} title={selectedProject ? `Трекер: ${selectedProject.name}` : 'Сначала выберите проект'} onClick={() => selectedProject && setProgressTrackerProject(selectedProject)} disabled={!selectedProject}><Icon name="target" size={19}/></button>
       </div>
       <div className="rail-bottom-group">
         <div className="update-menu-wrap rail-update-wrap" ref={updateMenuRef}>
@@ -2322,6 +2328,7 @@ function App() {
             onProjectSelect={selectProject}
             onCreateProject={() => setProjectModal({ mode: 'local' })}
             onOpenProject={openExistingProject}
+            onOpenTracker={project => { if (project?.id != null) setProgressTrackerProject(project); }}
           />
         </div>
         <div id="chats-section" className="workspace-label side-section-title chat-list-title"><span>Чаты</span><button onClick={() => createChat(selectedProject || null)} aria-label="Новый чат" title="Новый чат"><Icon name="plus" size={15}/></button></div>
@@ -2372,9 +2379,9 @@ function App() {
     </aside>
 
     <main className="main-content chat-main">
-      {selectedProject?.mode === 'remote' && <div className="workspace-quick-actions">
-        <button className={`toolbar-icon ${showFiles ? 'toolbar-icon-active' : ''}`} onClick={() => setShowFiles(value => !value)} title="Файлы проекта" aria-label="Файлы проекта"><Icon name="file" size={17}/></button>
-        {selected && selectedProject?.mode !== 'local' && <button className="toolbar-icon server-settings-button" onClick={() => setModal(selected)} title="Настройки сервера" aria-label="Настройки сервера"><Icon name="route" size={16}/></button>}
+      {selectedProject && <div className="workspace-quick-actions">
+        <button type="button" className={`toolbar-icon project-files-toggle ${showFiles ? 'toolbar-icon-active' : ''}`} onClick={event => { event.stopPropagation(); setShowFiles(value => !value); }} title="Показать или скрыть дерево файлов проекта" aria-label="Файлы проекта" aria-expanded={showFiles} aria-controls="project-files-drawer"><Icon name="file" size={17}/><span>Файлы</span></button>
+        {selectedProject.mode === 'remote' && selected && <button className="toolbar-icon server-settings-button" onClick={() => setModal(selected)} title="Настройки сервера" aria-label="Настройки сервера"><Icon name="route" size={16}/></button>}
       </div>}
       <div className="chat-workspace">
         <section className="chat-column">
@@ -2459,7 +2466,7 @@ function App() {
 
         {showFiles && selectedProject && selectedProject.mode === 'local' && <FileTree project={selectedProject} onClose={() => setShowFiles(false)} />}
 
-        {showFiles && selectedProject && selectedProject.mode !== 'local' && <aside className="files-drawer">
+        {showFiles && selectedProject && selectedProject.mode !== 'local' && <aside id="project-files-drawer" className="files-drawer" aria-label="Файлы удалённого проекта">
           <header className="files-drawer-head"><div><span className="eyebrow">ПРОЕКТ</span><h2>Файлы</h2></div><button className="icon-button" onClick={() => setShowFiles(false)} aria-label="Закрыть файлы"><Icon name="close" size={17}/></button></header>
           <div className="files-project-path"><Icon name="folder" size={15}/><span>{selectedProject.path}</span></div>
           {files.error && files.projectId === selectedProject.id && <div className={`file-notice ${files.status === 'error' ? 'file-notice-error' : ''}`}>{files.error}</div>}
@@ -2479,6 +2486,7 @@ function App() {
     {projectModal && <ProjectModal project={projectModal.id ? projectModal : null} profiles={profiles} defaultServerId={selectedId} onClose={() => setProjectModal(null)} onSave={saveProject}/>}
     {backgroundJobsOpen && selectedProject?.mode === 'local' && <BackgroundJobsModal project={selectedProject} models={gatewayModels} initialModel={activeChat?.model || defaultModel} initialPrompt={chatInput} onClose={() => setBackgroundJobsOpen(false)} onStarted={() => setChatInput('')} onBalanceRefresh={() => api('/api/account/status').then(payload => { if (payload.user) setAccount(payload.user); }).catch(() => {})}/>}
     {mcpExtensionsOpen && <McpExtensionsModal onClose={() => setMcpExtensionsOpen(false)}/>}
+    {progressTrackerProject && <ProgressTrackerModal key={String(progressTrackerProject.id)} project={progressTrackerProject} onClose={() => setProgressTrackerProject(null)}/>}
     {accountModal && <NimbusAccountModal account={account} onClose={() => setAccountModal(false)} onLogout={logoutAccount} onAccountUpdate={setAccount}/>}
     {updateDialogOpen && <div className="modal-scrim update-dialog-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setUpdateDialogOpen(false); }}><section className="modal update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
       <header className="modal-head"><div><span className="eyebrow">ОБНОВЛЕНИЕ ПРИЛОЖЕНИЯ</span><h2 id="update-dialog-title">Nimbus Console {latestVersion?.version}</h2></div><button className="icon-button" onClick={() => setUpdateDialogOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>
