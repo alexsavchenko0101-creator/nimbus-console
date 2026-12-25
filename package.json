@@ -1,6 +1,6 @@
 {
   "name": "claude-remote-console",
-  "version": "0.9.12",
+  "version": "0.10.8",
   "productName": "Nimbus Console",
   "main": "desktop/main.cjs",
   "private": true,
@@ -9,20 +9,33 @@
     "dev": "vite --host 127.0.0.1",
     "server": "node server.mjs",
     "start": "npm run build && NODE_ENV=production node server.mjs",
-    "test": "node --test test/*.test.mjs services/nimbus-api/test/*.test.mjs",
+    "test": "node --test test/*.test.mjs test/server/unit/services/*.test.mjs services/nimbus-api/test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs test/server/unit/services/*.test.mjs services/nimbus-api/test/*.test.mjs",
+    "test:watch": "node --test --watch test/**/*.test.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
     "build": "vite build",
     "desktop:dev": "npm run build && electron .",
-    "desktop:mac": "npm run build && node scripts/prepare-desktop.mjs && electron-builder --mac --arm64"
+    "desktop:mac": "npm run build && node scripts/prepare-desktop.mjs && electron-builder --mac --arm64",
+    "prepare": "husky",
+    "desktop:linux:x64": "npm run build && node scripts/prepare-desktop.mjs --linux x64 && electron-builder --linux AppImage --x64 --publish never --config.linux.artifactName='Nimbus-Console-${version}-x64.${ext}'",
+    "desktop:linux:arm64": "npm run build && node scripts/prepare-desktop.mjs --linux arm64 && electron-builder --linux AppImage --arm64 --publish never"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
     "electron-updater": "^6.8.11",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "joi": "^18.3.2",
     "node-pty": "^1.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "swagger-jsdoc": "^6.3.0",
+    "swagger-ui-express": "^5.0.1",
+    "winston": "^3.19.0",
+    "winston-daily-rotate-file": "^5.0.0",
     "ws": "^8.18.0"
   },
   "build": {
@@ -89,12 +102,41 @@
         "releaseType": "release"
       }
     ],
-    "forceCodeSigning": false
+    "forceCodeSigning": false,
+    "linux": {
+      "executableName": "nimbus-console",
+      "executableArgs": [],
+      "syncDesktopName": true,
+      "category": "Development",
+      "icon": "desktop/icon-1024.png",
+      "target": [
+        "AppImage"
+      ],
+      "desktop": {
+        "entry": {
+          "Name": "Nimbus Console",
+          "Comment": "Professional terminal console for Codex",
+          "Terminal": "false",
+          "StartupNotify": "true"
+        }
+      }
+    }
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/server": "^2.4.0",
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",
+    "eslint": "^10.16.0",
+    "husky": "^9.1.7",
+    "prettier": "^3.10.2",
     "vite": "^6.3.0"
+  },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.3",
+    "glob": "14.0.6",
+    "minimatch": "11.0.13",
+    "tar": "8.1.8"
   }
 }
