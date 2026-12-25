@@ -110,6 +110,30 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  app.use([
+    '/v1/auth/verify-email',
+    '/v1/auth/forgot-password',
+    '/v1/auth/reset-password'
+  ], (req, res, next) => {
+    let appOrigin;
+    try { appOrigin = new URL(process.env.NIMBUS_APP_URL || 'https://195.208.119.207').origin; }
+    catch { appOrigin = 'https://195.208.119.207'; }
+    const requestOrigin = req.get('Origin');
+    if (requestOrigin === appOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', appOrigin);
+      res.setHeader('Vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        return res.sendStatus(204);
+      }
+    } else if (req.method === 'OPTIONS') {
+      // Express otherwise answers OPTIONS automatically for the POST route,
+      // which makes an untrusted preflight look successful despite no CORS grant.
+      return res.sendStatus(404);
+    }
+    next();
+  });
   const fail = (res, status, message, details = {}) => res.status(status).json({ error: message, ...details });
 
   // Security event logging
@@ -1065,6 +1089,24 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       const payments = await identity.listPayments(req.user.id);
       res.json({ payments });
     } catch (error) { fail(res, 500, 'Не удалось загрузить историю платежей.'); }
+  });
+
+  // Each account can read only its own wallet ledger. The user ID always comes
+  // from the authenticated session, never from request parameters.
+  app.get('/v1/account/transactions', auth, async (req, res) => {
+    const rawLimit = req.query.limit;
+    const limit = rawLimit === undefined ? 100 : Number(rawLimit);
+    const snapshotId = req.query.snapshotId === undefined ? null : String(req.query.snapshotId);
+    const beforeId = req.query.beforeId === undefined ? null : String(req.query.beforeId);
+    const validId = value => value === null || (/^(0|[1-9]\d{0,18})$/.test(value) && BigInt(value) <= 9_223_372_036_854_775_807n);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 250 || !validId(snapshotId) || !validId(beforeId)) return fail(res, 400, 'Некорректный диапазон истории операций.');
+    try {
+      const history = await identity.listWalletTransactions(req.user.id, { limit, snapshotId, beforeId });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(history);
+    } catch (error) {
+      fail(res, 500, 'Не удалось загрузить историю операций.');
+    }
   });
 
   function applyUserMarkup(model, user) {
