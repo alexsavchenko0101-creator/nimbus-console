@@ -229,6 +229,48 @@
   background: rgba(16, 185, 129, 0.03);
 }
 
+.email-verification-card {
+  text-align: center;
+}
+
+.email-verification-card .account-gate-brand {
+  justify-content: center;
+}
+
+.email-verification-card .spinner {
+  display: inline-block;
+  margin: 0 auto;
+}
+
+.email-verification-action {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.password-reset-card .account-gate-brand { justify-content: center; }
+.password-reset-card { text-align: center; }
+.password-reset-card form { text-align: left; }
+.password-reset-card .field input { width: 100%; }
+.password-reset-back, .password-reset-link {
+  display: inline-block;
+  margin-top: 16px;
+  color: var(--color-text-secondary, #b0b4ba);
+  text-decoration: none;
+}
+.password-reset-link { display: block; text-align: center; }
+.password-reset-back:hover, .password-reset-link:hover { color: var(--color-text-primary, #f5f5f7); }
+.password-reset-card .form-success {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid rgba(16, 185, 129, .28);
+  border-radius: 10px;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, .06);
+}
+
 /* Field Validation Icon */
 .field-validation-icon {
   position: absolute;

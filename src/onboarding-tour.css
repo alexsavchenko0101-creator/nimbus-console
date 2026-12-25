@@ -1,0 +1,265 @@
+/* Onboarding Tour Overlay */
+.onboarding-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(2px);
+  z-index: 9998;
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+/* Onboarding Tooltip */
+.onboarding-tooltip {
+  position: fixed;
+  background: #1a1d1a;
+  border: 1px solid #2a2d2a;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  padding: 0;
+  max-width: 400px;
+  min-width: 320px;
+  z-index: 9999;
+  animation: slideIn 0.3s ease-in-out;
+}
+
+.onboarding-tooltip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid #2a2d2a;
+}
+
+.onboarding-tooltip-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #e8e9e8;
+}
+
+.onboarding-tooltip-close {
+  background: none;
+  border: none;
+  color: #8a8d8a;
+  font-size: 28px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  transition: all 0.2s ease;
+}
+
+.onboarding-tooltip-close:hover {
+  background: #2a2d2a;
+  color: #e8e9e8;
+}
+
+.onboarding-tooltip-content {
+  padding: 20px;
+}
+
+.onboarding-tooltip-content p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #c8c9c8;
+}
+
+.onboarding-tooltip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-top: 1px solid #2a2d2a;
+}
+
+.onboarding-tooltip-progress {
+  font-size: 13px;
+  color: #8a8d8a;
+  font-weight: 500;
+}
+
+.onboarding-tooltip-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Onboarding Buttons */
+.onboarding-button {
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 6px;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+.onboarding-button-primary {
+  background: #4a9eff;
+  color: #ffffff;
+}
+
+.onboarding-button-primary:hover {
+  background: #3a8eef;
+}
+
+.onboarding-button-primary:active {
+  background: #2a7edf;
+}
+
+.onboarding-button-secondary {
+  background: #2a2d2a;
+  color: #c8c9c8;
+}
+
+.onboarding-button-secondary:hover {
+  background: #3a3d3a;
+  color: #e8e9e8;
+}
+
+.onboarding-button-secondary:active {
+  background: #4a4d4a;
+}
+
+/* Quick Start Guide */
+.quick-start-guide {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: #1a1d1a;
+  border: 1px solid #2a2d2a;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  max-width: 500px;
+  width: 90%;
+  max-height: 80vh;
+  overflow-y: auto;
+  z-index: 9999;
+  animation: slideIn 0.3s ease-in-out;
+}
+
+.quick-start-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px;
+  border-bottom: 1px solid #2a2d2a;
+  position: sticky;
+  top: 0;
+  background: #1a1d1a;
+  z-index: 1;
+}
+
+.quick-start-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: #e8e9e8;
+}
+
+.quick-start-close {
+  background: none;
+  border: none;
+  color: #8a8d8a;
+  font-size: 32px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  transition: all 0.2s ease;
+}
+
+.quick-start-close:hover {
+  background: #2a2d2a;
+  color: #e8e9e8;
+}
+
+.quick-start-content {
+  padding: 24px;
+}
+
+.quick-start-content section {
+  margin-bottom: 24px;
+}
+
+.quick-start-content section:last-of-type {
+  margin-bottom: 0;
+}
+
+.quick-start-content h3 {
+  margin: 0 0 8px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #e8e9e8;
+}
+
+.quick-start-content p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #c8c9c8;
+}
+
+.quick-start-actions {
+  margin-top: 32px;
+  display: flex;
+  justify-content: center;
+}
+
+/* Animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+  .onboarding-tooltip {
+    max-width: 90%;
+    min-width: 280px;
+  }
+
+  .quick-start-guide {
+    width: 95%;
+    max-height: 90vh;
+  }
+
+  .onboarding-tooltip-title {
+    font-size: 16px;
+  }
+
+  .quick-start-header h2 {
+    font-size: 18px;
+  }
+}

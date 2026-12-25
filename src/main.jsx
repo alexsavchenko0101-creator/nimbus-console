@@ -5,6 +5,18 @@ import remarkGfm from 'remark-gfm';
 import ProjectTracker from './ProjectTracker.jsx';
 import FileTree from './FileTree.jsx';
 import ProgressTrackerModal from './ProgressTrackerModal.jsx';
+import ProjectMemoryModal from './ProjectMemoryModal.jsx';
+import ImageEditor from './ImageEditor.jsx';
+import AgentRunsPanel from './AgentRunsPanel.jsx';
+import { mergeActivity } from '../services/chat-activity.mjs';
+import EmailVerificationScreen from './email-verification-screen.mjs';
+import { isEmailVerificationPath } from './email-verification.mjs';
+import PasswordResetScreen from './password-reset-screen.mjs';
+import { isPasswordResetPath } from './password-reset.mjs';
+import { buildTransactionsCsv, buildTransactionsPdfHtml, fetchAllTransactions } from './wallet-transactions.mjs';
+import { mountAccountTransactionNotifications } from './account-transaction-notifications.mjs';
+import ChatActivity from './ChatActivity.jsx';
+import packageMetadata from '../package.json';
 import './design-system.css';
 import './nimbus-pro.css';
 import './chat-pro.css';
@@ -13,8 +25,10 @@ import './auth.css';
 import './model-pricing.css';
 import './project-tracker.css';
 import './progress-tracker-modal.css';
+import './project-memory.css';
+import './image-editor.css';
 
-const CURRENT_VERSION = '0.9.10';
+const CURRENT_VERSION = packageMetadata.version;
 
 function compareVersions(left, right) {
   const parse = value => String(value || '').replace(/^v/i, '').split('.').map(part => Number.parseInt(part, 10));
@@ -41,6 +55,30 @@ const api = async (path, options = {}) => {
   if (response.status === 204) return null;
   return response.json();
 };
+
+const transactionLabels = {
+  invite_credit: 'Стартовое начисление',
+  admin_credit: 'Начисление от владельца',
+  payment_topup: 'Пополнение баланса',
+  model_reserve: 'Резерв на запрос модели',
+  model_refund: 'Возврат остатка резерва',
+  model_adjustment: 'Корректировка стоимости'
+};
+const transactionDate = value => new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+const transactionAmount = value => `${value > 0 ? '+' : '−'}${formatRoubles(Math.abs(value))}`;
+function exportTransactionsCsv(transactions) {
+  const blob = new Blob([buildTransactionsCsv(transactions, transactionLabels)], { type: 'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'nimbus-transactions.csv';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+function exportTransactionsPdf(transactions, printWindow = window.open('', '_blank')) {
+  if (!printWindow) throw new Error('Разрешите всплывающее окно для сохранения PDF.');
+  printWindow.document.write(buildTransactionsPdfHtml(transactions, transactionLabels, transactionAmount));
+  printWindow.document.close();
+}
 
 async function encodeChatImage(file) {
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error(`${file.name}: поддерживаются PNG, JPEG и WebP.`);
@@ -440,6 +478,7 @@ function NimbusLogin({ onAuthenticated }) {
     <button className="account-mode-toggle" onClick={switchMode}>
       {mode === 'login' ? 'Нет аккаунта? Зарегистрироваться' : 'Уже есть аккаунт? Войти'}
     </button>
+    {mode === 'login' && <a className="password-reset-link" href="/reset-password">Забыли пароль?</a>}
 
     <div className="account-login-note">
       <Icon name="lock" size={15}/>
@@ -479,6 +518,106 @@ function NimbusAccountModal({ account, onClose, onLogout, onAccountUpdate }) {
   const [editingModel, setEditingModel] = useState(null);
   const [modelDraft, setModelDraft] = useState({});
   const [savingModel, setSavingModel] = useState(null);
+  const [transactions, setTransactions] = useState([]);
+  const [transactionsLoading, setTransactionsLoading] = useState(false);
+  const [transactionsHasMore, setTransactionsHasMore] = useState(false);
+  const [transactionsSnapshotId, setTransactionsSnapshotId] = useState(null);
+  const [transactionsNextCursor, setTransactionsNextCursor] = useState(null);
+  const [transactionExporting, setTransactionExporting] = useState(false);
+  const [transactionNotice, setTransactionNotice] = useState('');
+  const [paymentNotifications, setPaymentNotifications] = useState(() => localStorage.getItem(`nimbus-payment-notifications:${account.id}`) === 'enabled');
+  const transactionIdsRef = useRef(null);
+
+  useEffect(() => {
+    if (account.role === 'owner') return;
+    let mounted = true;
+    const refreshTransactions = async () => {
+      try {
+        const previousIds = transactionIdsRef.current;
+        const payload = await api('/api/account/transactions?limit=100');
+        if (!mounted) return;
+        const next = payload.transactions || [];
+        setTransactionsSnapshotId(payload.snapshotId ?? null);
+        setTransactionsNextCursor(payload.nextCursor ?? null);
+        if (previousIds) {
+          const added = next.filter(item => !previousIds.has(item.id));
+          if (added.length) {
+            const latest = added[0];
+            const message = `${transactionLabels[latest.type] || latest.type}: ${transactionAmount(latest.amountKopecks)}`;
+            setTransactionNotice(message);
+          }
+        }
+        transactionIdsRef.current = new Set(next.map(item => item.id));
+        setTransactions(current => [...next, ...current.filter(item => !next.some(row => row.id === item.id))]);
+        setTransactionsHasMore(Boolean(payload.nextCursor));
+      } catch (err) {
+        if (mounted) setTransactionNotice(err.message || 'Не удалось обновить историю операций.');
+      } finally { if (mounted) setTransactionsLoading(false); }
+    };
+    setTransactionsLoading(true);
+    void refreshTransactions();
+    const timer = setInterval(refreshTransactions, 30_000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, [account.role, paymentNotifications]);
+
+  const enablePaymentNotifications = async () => {
+    if (paymentNotifications) {
+      setPaymentNotifications(false);
+      localStorage.removeItem(`nimbus-payment-notifications:${account.id}`);
+      setTransactionNotice('Уведомления о новых операциях выключены.');
+      return;
+    }
+    if (!('Notification' in window)) {
+      setTransactionNotice('Системные уведомления недоступны в этом приложении.');
+      return;
+    }
+    const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (permission === 'granted') {
+      setPaymentNotifications(true);
+      localStorage.setItem(`nimbus-payment-notifications:${account.id}`, 'enabled');
+      setTransactionNotice('Уведомления о новых операциях включены.');
+    } else setTransactionNotice('Разрешите уведомления в настройках системы, чтобы получать сообщения о новых операциях.');
+  };
+
+  const loadMoreTransactions = async () => {
+    setTransactionsLoading(true);
+    try {
+      const query = new URLSearchParams({ limit: '100' });
+      if (transactionsSnapshotId !== null) query.set('snapshotId', transactionsSnapshotId);
+      if (transactionsNextCursor) query.set('beforeId', transactionsNextCursor);
+      const payload = await api(`/api/account/transactions?${query}`);
+      const next = payload.transactions || [];
+      setTransactions(current => [...current, ...next.filter(item => !current.some(row => row.id === item.id))]);
+      setTransactionsSnapshotId(payload.snapshotId ?? transactionsSnapshotId);
+      setTransactionsNextCursor(payload.nextCursor ?? null);
+      setTransactionsHasMore(Boolean(payload.nextCursor));
+    } catch (err) { setTransactionNotice(err.message || 'Не удалось загрузить следующие операции.'); }
+    finally { setTransactionsLoading(false); }
+  };
+
+  const exportFullTransactionHistory = async format => {
+    const printWindow = format === 'pdf' ? window.open('', '_blank') : null;
+    if (format === 'pdf' && !printWindow) {
+      setTransactionNotice('Разрешите всплывающее окно для сохранения PDF.');
+      return;
+    }
+    setTransactionExporting(true);
+    try {
+      const allTransactions = await fetchAllTransactions(api);
+      if (!allTransactions.length) {
+        setTransactionNotice('Операций для экспорта пока нет.');
+      } else if (format === 'csv') {
+        exportTransactionsCsv(allTransactions);
+      } else {
+        exportTransactionsPdf(allTransactions, printWindow);
+      }
+    } catch (err) {
+      printWindow?.close();
+      setTransactionNotice(err.message || 'Не удалось экспортировать историю операций.');
+    } finally {
+      setTransactionExporting(false);
+    }
+  };
 
   useEffect(() => {
     if (account.role !== 'owner') return;
@@ -705,26 +844,21 @@ function NimbusAccountModal({ account, onClose, onLogout, onAccountUpdate }) {
     </section>}
     {account.role !== 'owner' && <>
       <section className="user-transactions-section">
-        <div className="section-title"><span>История баланса</span><span className="section-hint">Последние пополнения и списания</span></div>
-        <div className="transactions-list">
-          <div className="transaction-row transaction-credit">
-            <div className="transaction-icon"><Icon name="plus" size={14}/></div>
-            <div className="transaction-info">
-              <strong>Начисление от владельца</strong>
-              <small>{new Date().toLocaleDateString('ru-RU')}</small>
-            </div>
-            <span className="transaction-amount transaction-positive">+500,00 ₽</span>
-          </div>
-          <div className="transaction-row transaction-usage">
-            <div className="transaction-icon"><Icon name="message" size={14}/></div>
-            <div className="transaction-info">
-              <strong>Использование модели claude-sonnet-5-5</strong>
-              <small>{new Date().toLocaleDateString('ru-RU')}</small>
-            </div>
-            <span className="transaction-amount transaction-negative">−12,45 ₽</span>
-          </div>
+        <div className="section-title"><span>История операций</span><span className="section-hint">Пополнения, резервы, списания и возвраты</span></div>
+        <div className="transaction-toolbar">
+          <button className="button button-connect" onClick={() => { void exportFullTransactionHistory('csv'); }} disabled={!transactions.length || transactionExporting}><Icon name="download" size={14}/>{transactionExporting ? 'Готовим экспорт…' : 'Экспорт CSV'}</button>
+          <button className="button button-connect" onClick={() => { void exportFullTransactionHistory('pdf'); }} disabled={!transactions.length || transactionExporting}><Icon name="download" size={14}/>{transactionExporting ? 'Готовим экспорт…' : 'Сохранить PDF'}</button>
+          <button className="button button-quiet" onClick={() => { void enablePaymentNotifications(); }} aria-pressed={paymentNotifications}>{paymentNotifications ? 'Уведомления включены' : 'Уведомлять об операциях'}</button>
         </div>
-        <p className="field-note">Пока отображается демо-данные. История транзакций появится в следующих версиях.</p>
+        {transactionNotice && <p className="field-note transaction-notice" role="status">{transactionNotice}</p>}
+        {transactionsLoading && !transactions.length ? <p className="field-note" role="status">Загружаем историю операций…</p> : transactions.length ? <div className="transactions-list">
+          {transactions.map(item => <div className={`transaction-row ${item.amountKopecks >= 0 ? 'transaction-credit' : 'transaction-usage'}`} key={item.id}>
+            <div className="transaction-icon"><Icon name={item.amountKopecks >= 0 ? 'plus' : 'message'} size={14}/></div>
+            <div className="transaction-info"><strong>{transactionLabels[item.type] || item.type}</strong><small>{transactionDate(item.createdAt)}{item.model ? ` · ${item.model}` : ''}</small>{(item.reservationId || (item.metadata && Object.keys(item.metadata).length > 0)) && <small className="transaction-details">{item.reservationId ? `Резерв: ${item.reservationId}` : ''}{item.reservationId && item.metadata && Object.keys(item.metadata).length ? ' · ' : ''}{item.metadata && Object.keys(item.metadata).length ? `Детали: ${JSON.stringify(item.metadata)}` : ''}</small>}</div>
+            <span className={`transaction-amount ${item.amountKopecks >= 0 ? 'transaction-positive' : 'transaction-negative'}`}>{transactionAmount(item.amountKopecks)}</span>
+          </div>)}
+        </div> : <p className="field-note">Операций пока нет.</p>}
+        {transactionsHasMore && <button className="button button-quiet" onClick={() => { void loadMoreTransactions(); }} disabled={transactionsLoading}>{transactionsLoading ? 'Загружаем…' : 'Загрузить ещё операции'}</button>}
       </section>
 
       <section className="user-stats-section">
@@ -1079,6 +1213,15 @@ function McpExtensionsModal({ onClose }) {
 
 function App() {
   const [account, setAccount] = useState(null);
+  useEffect(() => {
+    return mountAccountTransactionNotifications(account, {
+      api,
+      storage: localStorage,
+      NotificationApi: 'Notification' in window ? Notification : null,
+      labelFor: item => transactionLabels[item.type] || item.type,
+      amountFor: transactionAmount
+    });
+  }, [account?.id, account?.role]);
   const [accountChecked, setAccountChecked] = useState(false);
   const [accountConnectionStatus, setAccountConnectionStatus] = useState('checking');
   const [accountModal, setAccountModal] = useState(false);
@@ -1111,9 +1254,12 @@ function App() {
   const [activeChatId, setActiveChatId] = useState(null);
   const [chatInput, setChatInput] = useState('');
   const [chatImages, setChatImages] = useState([]);
+  const [imageEditorOpen, setImageEditorOpen] = useState(false);
+  const [imageEditorImage, setImageEditorImage] = useState(null);
   const [chatDragActive, setChatDragActive] = useState(false);
   const [composerToolsOpen, setComposerToolsOpen] = useState(false);
   const [backgroundJobsOpen, setBackgroundJobsOpen] = useState(false);
+  const [agentRunsOpen, setAgentRunsOpen] = useState(false);
   const [mcpExtensionsOpen, setMcpExtensionsOpen] = useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -1128,7 +1274,9 @@ function App() {
   const [chatActivity, setChatActivity] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
+  const [activeRailSection, setActiveRailSection] = useState('workspace');
   const [progressTrackerProject, setProgressTrackerProject] = useState(null);
+  const [memoryModal, setMemoryModal] = useState(null);
   const [collapsedChatGroups, setCollapsedChatGroups] = useState(new Set());
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
@@ -1180,6 +1328,13 @@ function App() {
   const terminalProfile = activeSession?.profile || selected;
   const terminalProject = activeSession ? activeSession.project : (selectedProject?.serverId === terminalProfile?.id ? selectedProject : null);
   const activeChat = chats.find(chat => chat.id === activeChatId) || null;
+  const agentRunsActiveChatId = selectedProject?.mode === 'remote'
+    && activeChat?.projectId != null
+    && String(activeChat.projectId) === String(selectedProject.id)
+    && chatSocketIdRef.current === activeChat.id
+    && chatStatus === 'connected'
+    ? activeChat.id
+    : null;
   const chatsForProject = projectId => chats
     .filter(chat => chat.projectId === projectId)
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -1522,7 +1677,7 @@ function App() {
   useEffect(() => {
     const node = chatScrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [activeChat?.messages?.length, activeChat?.messages?.at(-1)?.content]);
+  }, [activeChat?.messages?.length, activeChat?.messages?.at(-1)?.content, activeChat?.messages?.at(-1)?.activity]);
 
   useEffect(() => {
     const onShortcut = event => {
@@ -2007,6 +2162,9 @@ function App() {
   const createChat = async (project = selectedProject) => {
     try {
       const chat = await api('/api/chats', { method: 'POST', body: JSON.stringify({ projectId: project?.id || null, model: defaultModel }) });
+      try { chatSocketRef.current?.close(); } catch { /* Previous conversation is detaching. */ }
+      chatSocketRef.current = null;
+      chatSocketIdRef.current = null;
       const initializedChat = { ...chat, messages: chat.messages || [] };
       setChats(current => [initializedChat, ...current]);
       setSelectedProjectId(project?.id || null); if (project?.serverId) setSelectedId(project.serverId); setActiveChatId(chat.id);
@@ -2069,6 +2227,7 @@ function App() {
       claudeProxyPassword: credentials.claudeProxyPassword || ''
     }));
     socket.onmessage = event => {
+      if (chatSocketRef.current !== socket) return;
       let message; try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'ready') {
         setChatStatus('connected'); setChatActivity('');
@@ -2090,9 +2249,29 @@ function App() {
         updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, content: `${item.content || ''}${message.text}`, status: 'streaming' } : item), updatedAt: Date.now() }));
       } else if (message.type === 'image') {
         updateChat(chat.id, current => ({ messages: (current.messages || []).map(item => item.id === message.messageId ? { ...item, attachments: [...(item.attachments || []), message.image] } : item), updatedAt: Date.now() }));
+      } else if (message.type === 'progress') {
+        updateChat(chat.id, current => ({
+          messages: (current.messages || []).map(item => item.id === message.messageId
+            ? { ...item, activity: mergeActivity(item.activity, message.event) } : item),
+          updatedAt: Date.now()
+        }));
       } else if (message.type === 'activity') {
         const labels = { Read: 'Читает файл', Edit: 'Изменяет файл', Write: 'Создаёт файл', Bash: 'Выполняет команду', Glob: 'Ищет файлы', Grep: 'Ищет в коде', Task: 'Исследует задачу', WebSearch: 'Ищет в интернете', web_search: 'Ищет в интернете', WebFetch: 'Открывает страницу', web_fetch: 'Читает страницу', TodoWrite: 'Обновляет план', update_plan: 'Обновляет план работы', list_files: 'Изучает структуру проекта', find_files: 'Ищет файлы проекта', read_instructions: 'Читает правила проекта', read_file: 'Читает файл проекта', search_files: 'Ищет в коде', git_status: 'Проверяет изменения Git', git_diff: 'Проверяет diff файла', edit_file: 'Точечно изменяет файл', write_file: 'Изменяет файл проекта', run_command: 'Запускает команду', context_compaction: 'Сжимает историю чата для продолжения', continue_generation: 'Продолжает длинный ответ' };
         setChatActivity(labels[message.tool] || `Работает: ${message.tool || 'инструмент'}`);
+      } else if (message.type === 'memory-stored') {
+        updateChat(chat.id, current => ({
+          messages: [...(current.messages || []), {
+            id: `memory-${crypto.randomUUID()}`,
+            role: 'system',
+            type: 'memory-notification',
+            scope: message.scope,
+            fact: message.fact,
+            updated: message.updated,
+            createdAt: Date.now(),
+            status: 'complete'
+          }],
+          updatedAt: Date.now()
+        }));
       } else if (message.type === 'plan') {
         updateChat(chat.id, { plan: Array.isArray(message.plan) ? message.plan : [] });
       } else if (message.type === 'context-summary' || message.type === 'context-summary-updated') {
@@ -2125,7 +2304,7 @@ function App() {
         setChatStatus('disconnected'); setChatBusy(false); setChatActivity(''); socket.close();
       }
     };
-    socket.onerror = () => { setChatStatus('error'); setChatError(!project || project.mode === 'local' ? 'Не удалось подключить Nimbus.' : 'Не удалось открыть зашифрованное SSH-подключение.'); setChatBusy(false); };
+    socket.onerror = () => { if (chatSocketRef.current !== socket) return; setChatStatus('error'); setChatError(!project || project.mode === 'local' ? 'Не удалось подключить Nimbus.' : 'Не удалось открыть зашифрованное SSH-подключение.'); setChatBusy(false); };
     socket.onclose = () => {
       if (chatSocketRef.current === socket) {
         chatSocketRef.current = null; chatSocketIdRef.current = null;
@@ -2264,6 +2443,22 @@ function App() {
     setChatToDelete(null); setChatBusy(false); setChatStatus('idle');
   };
 
+  const navigateSidebar = section => {
+    const sidebar = document.querySelector('.sidebar-scroll');
+    if (section === 'workspace') {
+      sidebar?.scrollTo({ top: 0, behavior: 'smooth' });
+      setActiveRailSection(section);
+      return;
+    }
+    const target = document.getElementById(`${section}-section`);
+    if (!sidebar || !target) return;
+    const top = sidebar.scrollTop + target.getBoundingClientRect().top - sidebar.getBoundingClientRect().top;
+    sidebar.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    setActiveRailSection(section);
+  };
+
+  if (isEmailVerificationPath(window.location.pathname)) return <EmailVerificationScreen Logo={NimbusLogo}/>;
+  if (isPasswordResetPath(window.location.pathname)) return <PasswordResetScreen Logo={NimbusLogo}/>;
   if (!accountChecked) return <main className="account-loading"><span className="spinner"/>Проверяем аккаунт Nimbus…</main>;
   if (!account && accountConnectionStatus === 'offline') return <main className="account-loading account-offline-start"><NimbusLogo/><h1>Нет связи с Nimbus API</h1><p>Сохранённая сессия не удалена. Проверьте интернет и попробуйте подключиться снова.</p><button className="button button-primary" onClick={() => void refreshAccountConnection()}>Переподключить</button></main>;
   if (!account) return <NimbusLogin onAuthenticated={user => { setAccount(user); setAccountConnectionStatus('online'); setChatError(''); }}/>;
@@ -2274,11 +2469,13 @@ function App() {
     <nav className="app-rail" aria-label="Основная навигация">
       <button className="rail-brand" aria-label="Nimbus Console"><NimbusLogo /></button>
       <div className="rail-nav-group">
-        <button className="rail-nav-button rail-nav-active" aria-label="Рабочее пространство" title="Рабочее пространство" onClick={() => document.querySelector('.sidebar-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })}><Icon name="home" size={19}/></button>
-        <button className="rail-nav-button" aria-label="Проекты" title="Проекты" onClick={() => document.getElementById('projects-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="folderOpen" size={19}/></button>
-        <button className="rail-nav-button" aria-label="Чаты" title="Чаты" onClick={() => document.getElementById('chats-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="message" size={19}/></button>
-        <button className="rail-nav-button" aria-label="Серверы" title="Серверы" onClick={() => document.getElementById('servers-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}><Icon name="server" size={19}/></button>
+        <button className={`rail-nav-button ${activeRailSection === 'workspace' ? 'rail-nav-active' : ''}`} aria-label="Рабочее пространство" title="Рабочее пространство" onClick={() => navigateSidebar('workspace')}><Icon name="home" size={19}/></button>
+        <button className={`rail-nav-button ${activeRailSection === 'projects' ? 'rail-nav-active' : ''}`} aria-label="Проекты" title="Проекты" onClick={() => navigateSidebar('projects')}><Icon name="folderOpen" size={19}/></button>
+        <button className={`rail-nav-button ${activeRailSection === 'chats' ? 'rail-nav-active' : ''}`} aria-label="Чаты" title="Чаты" onClick={() => navigateSidebar('chats')}><Icon name="message" size={19}/></button>
+        <button className={`rail-nav-button ${activeRailSection === 'servers' ? 'rail-nav-active' : ''}`} aria-label="Серверы" title="Серверы" onClick={() => navigateSidebar('servers')}><Icon name="server" size={19}/></button>
+        <button className={`rail-nav-button ${agentRunsOpen ? 'rail-nav-active' : ''}`} aria-label="Субагенты" title="Субагенты" aria-expanded={agentRunsOpen} onClick={() => setAgentRunsOpen(true)}><Icon name="spark" size={19}/></button>
         <button className="rail-nav-button" aria-label={selectedProject ? `Трекер проекта ${selectedProject.name}` : 'Выберите проект для трекера'} title={selectedProject ? `Трекер: ${selectedProject.name}` : 'Сначала выберите проект'} onClick={() => selectedProject && setProgressTrackerProject(selectedProject)} disabled={!selectedProject}><Icon name="target" size={19}/></button>
+        <button className="rail-nav-button" aria-label={selectedProject?.mode === 'local' ? `Память проекта ${selectedProject.name}` : 'Память Nimbus'} title={selectedProject?.mode === 'local' ? `Память: ${selectedProject.name}` : 'Память Nimbus'} onClick={() => setMemoryModal({ project: selectedProject })}><Icon name="shield" size={19}/></button>
       </div>
       <div className="rail-bottom-group">
         <div className="update-menu-wrap rail-update-wrap" ref={updateMenuRef}>
@@ -2303,8 +2500,8 @@ function App() {
           </button>
           {updateMenuOpen && <div className="update-menu rail-update-menu" role="menu">
             <div className="update-menu-heading">
-              <strong>{latestVersion?.version ? `Nimbus ${latestVersion.version}` : 'Обновления Nimbus'}</strong>
-              <small>{updateChecking ? 'Проверяем версии…' : updateAvailable ? 'Доступна новая версия' : updateCheckError ? 'Проверка не удалась' : latestVersion ? 'Установлена последняя версия' : 'Проверим доступность новой версии'}</small>
+              <strong>Nimbus {CURRENT_VERSION}</strong>
+              <small>{updateChecking ? 'Проверяем версии…' : updateAvailable ? `Доступна версия ${latestVersion?.version || 'новее'}` : updateCheckError ? 'Проверка не удалась' : latestVersion ? 'Установлена актуальная версия' : 'Проверим доступность новой версии'}</small>
             </div>
             {updateCheckError && <p className="update-menu-error" role="status">{updateCheckError}</p>}
             {updateAvailable && latestVersion && <button role="menuitem" onClick={() => { setUpdateDialogOpen(true); setUpdateMenuOpen(false); }}>
@@ -2392,14 +2589,32 @@ function App() {
           <div className="chat-scroll" ref={chatScrollRef}>
             {activeChat && activeChat.messages && activeChat.messages.length > 0 ? <div className="message-list">
               {activeChat.plan?.length > 0 && <aside className="agent-plan" aria-label="План Nimbus"><div className="agent-plan-head"><strong>План работы</strong><span>{activeChat.plan.filter(step => step.status === 'completed').length}/{activeChat.plan.length}</span></div><ol>{activeChat.plan.map((step, index) => <li key={`${index}-${step.text}`} className={`agent-plan-step agent-plan-${step.status}`}><span>{step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◌' : index + 1}</span>{step.text}</li>)}</ol></aside>}
-              {activeChat.messages.map(message => <article key={message.id} className={`chat-message ${message.role === 'assistant' ? 'chat-message-assistant' : 'chat-message-user'}`}>
+              {activeChat.messages.map(message => message.type === 'memory-notification' ? (
+                <div key={message.id} className="chat-memory-notification">
+                  <div className="memory-notification-icon">🧠</div>
+                  <div className="memory-notification-content">
+                    <strong>Запомнил:</strong> {message.fact?.text}
+                    <small>{message.fact?.category} · {message.fact?.importance}</small>
+                  </div>
+                  <div className="memory-notification-actions">
+                    <button
+                      className="button button-quiet"
+                      onClick={() => setMemoryModal({ project: projects.find(item => item.id === activeChat.projectId), scope: message.scope })}
+                    >
+                      Подробнее
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <article key={message.id} className={`chat-message ${message.role === 'assistant' ? 'chat-message-assistant' : 'chat-message-user'}`}>
                 <div className={`message-avatar ${message.role === 'assistant' ? 'message-avatar-assistant' : ''}`}>{message.role === 'assistant' ? <NimbusLogo className="mini-brand-mark"/> : 'Вы'}</div>
                 <div className="message-body"><div className="message-author">{message.role === 'assistant' ? (gatewayModelCatalog ? 'Nimbus' : 'Claude') : 'Вы'}{message.role === 'assistant' && message.status === 'streaming' && <span className="message-live">ПИШЕТ</span>}</div>
-                  {message.content ? <div className="markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.role === 'assistant' && message.status === 'streaming' ? <div className="typing-indicator"><i></i><i></i><i></i><span>{chatActivity || 'Думает'}</span></div> : message.status === 'error' ? <div className="message-failed">Ответ не получен.</div> : message.status === 'incomplete' ? <div className="message-failed">Ответ остановлен.</div> : null}
+                  {message.role === 'assistant' && message.activity?.length ? <ChatActivity content={message.content} events={message.activity}/> : message.content ? <div className="markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div> : message.role === 'assistant' && message.status === 'streaming' ? <div className="typing-indicator"><i></i><i></i><i></i><span>{chatActivity || 'Думает'}</span></div> : message.status === 'error' ? <div className="message-failed">Ответ не получен.</div> : message.status === 'incomplete' ? <div className="message-failed">Ответ остановлен.</div> : null}
                   {message.attachments?.map((image, index) => (image?.src || image?.dataUrl) && <figure className="chat-image-attachment" key={`${image.src || image.dataUrl}-${index}`}><img src={image.src || image.dataUrl} alt={image.alt || image.name || 'Изображение в чате'} loading="lazy"/><figcaption>{image.path || image.model || image.name || 'Изображение'}</figcaption></figure>)}
                   {message.role === 'assistant' && message.metadata?.durationMs && message.status === 'complete' && <div className="message-meta">{(message.metadata.durationMs / 1000).toFixed(1)} сек{typeof message.metadata.costUsd === 'number' ? ` · $${message.metadata.costUsd.toFixed(4)}` : ''}</div>}
                 </div>
-              </article>)}
+              </article>
+              ))}
               {chatBusy && chatActivity && <div className="activity-line"><span className="activity-spinner"></span>{chatActivity}</div>}
             </div> : <div className="welcome-state chat-welcome">
               <div className="welcome-mark"><NimbusLogo /></div>
@@ -2413,7 +2628,7 @@ function App() {
           <div className="composer-area">
             <form className={`chat-composer ${chatDragActive ? 'chat-composer-dragging' : ''}`} onSubmit={submitChat} onDragOver={event => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setChatDragActive(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setChatDragActive(false); }} onDrop={async event => { event.preventDefault(); setChatDragActive(false); const files=[...event.dataTransfer.files].filter(file=>/^image\/(png|jpeg|webp)$/.test(file.type)).slice(0,4); try { const loaded=await Promise.all(files.map(encodeChatImage)); setChatImages(old=>[...old,...loaded].slice(0,4)); setChatError(''); } catch(error){setChatError(error.message);} }}>
               <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden id="nimbus-image-upload" onChange={async e => { const files=[...e.target.files].slice(0,4); try { const loaded=await Promise.all(files.map(encodeChatImage)); setChatImages(old=>[...old,...loaded].slice(0,4)); setChatError(''); } catch(error){setChatError(error.message);} e.target.value=''; }}/>
-              {chatImages.length>0&&<div className="chat-upload-previews">{chatImages.map((image,i)=><span key={i}><img src={image.dataUrl} alt={image.name}/><button type="button" onClick={()=>setChatImages(old=>old.filter((_,n)=>n!==i))}>×</button></span>)}</div>}
+              {chatImages.length>0&&<div className="chat-upload-previews">{chatImages.map((image,i)=><span key={i}><img src={image.dataUrl} alt={image.name}/><button type="button" className="image-edit-btn" title="Редактировать" onClick={()=>{setImageEditorImage(image); setImageEditorOpen(true);}}><Icon name="edit" size={14}/></button><button type="button" onClick={()=>setChatImages(old=>old.filter((_,n)=>n!==i))}>×</button></span>)}</div>}
               <textarea value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submitChat(event); } }} placeholder={gatewayChat ? workspaceReady ? 'Сообщение Nimbus · без проекта' : 'Проверьте баланс Nimbus…' : selectedProject ? workspaceReady ? 'Работайте с Nimbus' : 'Проверьте баланс в аккаунте Nimbus…' : 'Создайте чат без проекта…'} aria-label="Сообщение Nimbus" maxLength={32000} disabled={(!selectedProject && !gatewayChat) || !workspaceReady || loading}/>
               <div className="composer-bottom gpt-composer-bottom">
                 <div className="composer-tools-menu-wrap">
@@ -2484,9 +2699,11 @@ function App() {
 
     {modal && <ServerModal profile={modal.id ? modal : null} onClose={() => setModal(null)} onSave={saveProfile} onDelete={setServerToDelete}/>}
     {projectModal && <ProjectModal project={projectModal.id ? projectModal : null} profiles={profiles} defaultServerId={selectedId} onClose={() => setProjectModal(null)} onSave={saveProject}/>}
+    {agentRunsOpen && <AgentRunsPanel projects={projects} models={gatewayModels} defaultProjectId={selectedProject?.id ?? null} defaultModel={activeChat?.model || defaultModel} activeChatId={agentRunsActiveChatId} onClose={() => setAgentRunsOpen(false)}/>}
     {backgroundJobsOpen && selectedProject?.mode === 'local' && <BackgroundJobsModal project={selectedProject} models={gatewayModels} initialModel={activeChat?.model || defaultModel} initialPrompt={chatInput} onClose={() => setBackgroundJobsOpen(false)} onStarted={() => setChatInput('')} onBalanceRefresh={() => api('/api/account/status').then(payload => { if (payload.user) setAccount(payload.user); }).catch(() => {})}/>}
     {mcpExtensionsOpen && <McpExtensionsModal onClose={() => setMcpExtensionsOpen(false)}/>}
     {progressTrackerProject && <ProgressTrackerModal key={String(progressTrackerProject.id)} project={progressTrackerProject} model={defaultModel} onClose={() => setProgressTrackerProject(null)}/>}
+    {memoryModal && <ProjectMemoryModal key={String(memoryModal.project?.id)} project={memoryModal.project} initialScope={memoryModal.scope} onClose={() => setMemoryModal(null)} api={api}/>}
     {accountModal && <NimbusAccountModal account={account} onClose={() => setAccountModal(false)} onLogout={logoutAccount} onAccountUpdate={setAccount}/>}
     {updateDialogOpen && <div className="modal-scrim update-dialog-scrim" onMouseDown={event => { if (event.target === event.currentTarget) setUpdateDialogOpen(false); }}><section className="modal update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
       <header className="modal-head"><div><span className="eyebrow">ОБНОВЛЕНИЕ ПРИЛОЖЕНИЯ</span><h2 id="update-dialog-title">Nimbus Console {latestVersion?.version}</h2></div><button className="icon-button" onClick={() => setUpdateDialogOpen(false)} aria-label="Закрыть"><Icon name="close"/></button></header>
@@ -2537,6 +2754,7 @@ function App() {
     {serverToDelete && <div className="modal-scrim server-delete-scrim"><section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="delete-server-title"><div className="confirm-icon"><Icon name="trash" size={20}/></div><h2 id="delete-server-title">Удалить сервер?</h2><p><strong>{serverToDelete.name}</strong> и связанные с ним проекты и локальные переписки будут удалены из Nimbus. Файлы на сервере и SSH-ключ на Mac останутся без изменений.</p><div className="confirm-actions"><button className="button button-quiet" onClick={() => setServerToDelete(null)} disabled={deletingServer}>Отмена</button><button className="button button-danger" onClick={() => deleteProfile(serverToDelete)} disabled={deletingServer}>{deletingServer ? 'Удаляем…' : 'Удалить сервер'}</button></div></section></div>}
     {projectToDelete && <div className="modal-scrim"><section className="confirm-modal" role="dialog" aria-modal="true"><div className="confirm-icon"><Icon name="trash" size={20}/></div><h2>Удалить проект?</h2><p><strong>{projectToDelete.name}</strong> будет удалён из локального списка проектов. Файлы на сервере не затрагиваются.</p><div className="confirm-actions"><button className="button button-quiet" onClick={() => setProjectToDelete(null)}>Оставить</button><button className="button button-danger" onClick={async () => { await deleteProject(projectToDelete); setProjectToDelete(null); }}>Удалить проект</button></div></section></div>}
     {chatToDelete && <div className="modal-scrim"><section className="confirm-modal" role="dialog" aria-modal="true"><div className="confirm-icon"><Icon name="trash" size={20}/></div><h2>Удалить переписку?</h2><p><strong>{chatToDelete.title}</strong> и её локальная история будут удалены. Файлы проекта останутся без изменений.</p><div className="confirm-actions"><button className="button button-quiet" onClick={() => setChatToDelete(null)}>Оставить</button><button className="button button-danger" onClick={() => deleteChat(chatToDelete)}>Удалить чат</button></div></section></div>}
+    {imageEditorOpen && imageEditorImage && <ImageEditor image={imageEditorImage} onClose={() => { setImageEditorOpen(false); setImageEditorImage(null); }} onGenerate={async (params) => { const response = await api('/api/generate-image', { method: 'POST', body: JSON.stringify(params) }); if (response?.imageUrl) { const generatedImage = { name: 'generated.png', dataUrl: response.imageUrl }; setChatImages(old => [...old, generatedImage]); return response; } throw new Error('Не удалось сгенерировать изображение'); }} />}
   </div>;
 }
 
