@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCallback);
 const SESSION_DAYS = 30;
+const SESSION_IDLE_DAYS = 14;
 const MAX_CREDIT_KOPECKS = 100_000_000;
 
 function digest(value) { return createHash('sha256').update(value).digest('hex'); }
@@ -218,7 +219,9 @@ export function createNimbusIdentity(pool) {
       const result = await pool.query(
         `SELECT u.*, s.id as session_id, s.ip_address, s.user_agent, s.created_at as session_created_at
          FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
-         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, [digest(accessToken)]
+         WHERE s.token_hash = $1 AND s.expires_at > now()
+           AND s.last_activity_at > now() - ($2 * INTERVAL '1 day')
+           AND u.disabled_at IS NULL`, [digest(accessToken), SESSION_IDLE_DAYS]
       );
       if (!result.rows[0]) return null;
       
@@ -244,9 +247,11 @@ export function createNimbusIdentity(pool) {
         const result = await client.query(
           `SELECT u.id as user_id, s.id as session_id
            FROM nimbus_sessions s JOIN nimbus_users u ON u.id = s.user_id
-           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL
+           WHERE s.token_hash = $1 AND s.expires_at > now()
+             AND s.last_activity_at > now() - ($2 * INTERVAL '1 day')
+             AND u.disabled_at IS NULL
            FOR UPDATE`,
-          [digest(accessToken)]
+          [digest(accessToken), SESSION_IDLE_DAYS]
         );
         
         if (!result.rows[0]) {
@@ -285,8 +290,9 @@ export function createNimbusIdentity(pool) {
         `SELECT id, ip_address, user_agent, created_at, last_activity_at, rotated_at, expires_at
          FROM nimbus_sessions
          WHERE user_id = $1 AND expires_at > now()
+           AND last_activity_at > now() - ($2 * INTERVAL '1 day')
          ORDER BY last_activity_at DESC`,
-        [userId]
+        [userId, SESSION_IDLE_DAYS]
       );
       
       return result.rows.map(row => ({
@@ -624,6 +630,38 @@ export function createNimbusIdentity(pool) {
         expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
         errorMessage: row.error_message
       }));
+    },
+
+    async listWalletTransactions(userId, { limit = 100, snapshotId = null, beforeId = null } = {}) {
+      const safeLimit = Math.min(250, Math.max(1, Number.isInteger(Number(limit)) ? Number(limit) : 100));
+      const snapshot = snapshotId === null ? null : String(snapshotId);
+      const boundary = beforeId === null ? null : String(beforeId);
+      const snapshotResult = snapshot === null
+        ? await pool.query('SELECT COALESCE(MAX(id), 0)::text AS snapshot_id FROM nimbus_wallet_ledger WHERE user_id = $1', [userId])
+        : null;
+      const stableSnapshotId = snapshot ?? String(snapshotResult.rows[0]?.snapshot_id || '0');
+      const result = await pool.query(
+        `SELECT id, amount_kopecks, entry_type, model, reservation_id, metadata, created_at
+         FROM nimbus_wallet_ledger
+         WHERE user_id = $1 AND id <= $2::bigint AND ($3::bigint IS NULL OR id < $3::bigint)
+         ORDER BY id DESC
+         LIMIT $4`,
+        [userId, stableSnapshotId, boundary, safeLimit]
+      );
+      const transactions = result.rows.map(row => ({
+        id: String(row.id),
+        amountKopecks: Number(row.amount_kopecks),
+        type: row.entry_type,
+        model: row.model || null,
+        reservationId: row.reservation_id || null,
+        metadata: row.metadata || {},
+        createdAt: new Date(row.created_at).toISOString()
+      }));
+      return {
+        transactions,
+        snapshotId: stableSnapshotId,
+        nextCursor: transactions.length === safeLimit ? transactions.at(-1).id : null
+      };
     },
 
     async getRole(userId) {

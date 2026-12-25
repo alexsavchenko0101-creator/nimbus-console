@@ -253,7 +253,7 @@ export function createNimbusBackgroundJobs({ pool, identity, payments, apinetKey
   async function list({ userId, limit = 30 }) {
     const result = await pool.query(
       `SELECT * FROM nimbus_background_jobs WHERE user_id = $1 AND expires_at > now() ORDER BY created_at DESC LIMIT $2`,
-      [userId, Math.max(1, Math.min(50, Number(limit) || 30))]
+      [userId, Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 30))]
     );
     return result.rows.map(row => publicJob(row));
   }
@@ -733,7 +733,7 @@ export function createNimbusBackgroundJobs({ pool, identity, payments, apinetKey
        WHERE j.id = $1 AND j.user_id = $2
        ORDER BY e.created_at DESC
        LIMIT $3`,
-      [jobId, userId, limit]
+      [jobId, userId, Number.isSafeInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : 50]
     );
 
     return result.rows.map(row => ({
