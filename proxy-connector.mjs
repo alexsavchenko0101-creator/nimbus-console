@@ -39,21 +39,17 @@ function readExact(size) {
     pendingRead = { size, resolve, reject };
   });
 }
-function readHeader() {
-  return new Promise(async (resolve, reject) => {
-    const collected = [];
-    try {
-      while (collected.length < 32768) {
-        const byte = await readExact(1);
-        collected.push(byte[0]);
-        const n = collected.length;
-        if (n >= 4 && collected[n - 4] === 13 && collected[n - 3] === 10 && collected[n - 2] === 13 && collected[n - 1] === 10) {
-          return resolve(Buffer.from(collected).toString('latin1'));
-        }
-      }
-      reject(new Error('proxy response headers too large'));
-    } catch (error) { reject(error); }
-  });
+async function readHeader() {
+  const collected = [];
+  while (collected.length < 32768) {
+    const byte = await readExact(1);
+    collected.push(byte[0]);
+    const n = collected.length;
+    if (n >= 4 && collected[n - 4] === 13 && collected[n - 3] === 10 && collected[n - 2] === 13 && collected[n - 1] === 10) {
+      return Buffer.from(collected).toString('latin1');
+    }
+  }
+  throw new Error('proxy response headers too large');
 }
 function writeSocket(data) {
   return new Promise((resolve, reject) => socket.write(data, error => error ? reject(error) : resolve()));

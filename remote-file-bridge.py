@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -90,6 +91,83 @@ def resolve_write_target(value, create_parents=False):
     if sensitive_path(canonical_destination.relative_to(ROOT).as_posix()):
         raise ValueError("Nimbus protects environment files and private credentials from edits.")
     return destination
+
+
+def resolve_nofollow_target(value, create_parents=False, allow_missing=False):
+    relative = Path(str(value).replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts or not relative.name:
+        raise ValueError("Enter a file path inside this project.")
+    current = ROOT
+    for index, part in enumerate(relative.parts[:-1]):
+        candidate = current / part
+        if candidate.is_symlink():
+            raise ValueError("Symbolic links are not allowed for reviewed file changes.")
+        if candidate.exists():
+            if not candidate.is_dir():
+                raise ValueError("The parent path must be a regular folder.")
+        elif create_parents:
+            candidate.mkdir()
+        elif allow_missing:
+            return ROOT.joinpath(*relative.parts)
+        else:
+            raise FileNotFoundError("The parent folder is not available.")
+        current = candidate
+    destination = current / relative.name
+    if destination.is_symlink():
+        raise ValueError("Symbolic links are not allowed for reviewed file changes.")
+    if destination.exists() and not destination.is_file():
+        raise ValueError("The destination must be a regular file.")
+    if not inside_root(destination.resolve(strict=False)) or sensitive_path(destination.relative_to(ROOT).as_posix()):
+        raise ValueError("The destination must stay inside the project and exclude credentials.")
+    return destination
+
+
+def verify_reviewed_preimage(file_path, expected_exists, expected_hash=None, expected_mode=None):
+    if not expected_exists:
+        if file_path.exists() or file_path.is_symlink():
+            raise ValueError("Conflict: the file appeared after the reviewed snapshot.")
+        return None
+    if not isinstance(expected_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_hash):
+        raise ValueError("Invalid reviewed file checksum.")
+    if not isinstance(expected_mode, int) or isinstance(expected_mode, bool) or expected_mode < 0 or expected_mode > 0o777:
+        raise ValueError("Invalid reviewed file permissions.")
+    try:
+        descriptor = os.open(file_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as error:
+        raise ValueError("Conflict: the reviewed file is missing or is no longer a regular file.") from error
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_FILE_BYTES:
+            raise ValueError("Conflict: the reviewed file is not a regular file or exceeds the size limit.")
+        chunks = []
+        total = 0
+        while total <= MAX_FILE_BYTES:
+            chunk = os.read(descriptor, min(65536, MAX_FILE_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        after = os.fstat(descriptor)
+        if total > MAX_FILE_BYTES or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("Conflict: the reviewed file changed while it was checked.")
+        current_path = file_path.lstat()
+        if not stat.S_ISREG(current_path.st_mode) or (current_path.st_dev, current_path.st_ino) != (before.st_dev, before.st_ino):
+            raise ValueError("Conflict: the reviewed path was replaced while it was checked.")
+        if hashlib.sha256(b"".join(chunks)).hexdigest() != expected_hash or stat.S_IMODE(before.st_mode) != expected_mode:
+            raise ValueError("Conflict: the file changed after the reviewed snapshot.")
+        return before.st_dev, before.st_ino
+    finally:
+        os.close(descriptor)
+
+
+def verify_reviewed_path_identity(file_path, expected_identity):
+    if expected_identity is None:
+        if file_path.exists() or file_path.is_symlink():
+            raise ValueError("Conflict: the file appeared after the reviewed snapshot.")
+        return
+    current_path = file_path.lstat()
+    if not stat.S_ISREG(current_path.st_mode) or (current_path.st_dev, current_path.st_ino) != expected_identity:
+        raise ValueError("Conflict: the reviewed path was replaced before commit.")
 
 
 def ensure_directory(value):
@@ -189,6 +267,12 @@ def handle(message):
                     except Exception:
                         pass
             return
+        if action == "exists":
+            if sensitive_path(relative):
+                raise ValueError("Nimbus protects environment files and private credentials from project tools.")
+            target = resolve_nofollow_target(relative, allow_missing=True)
+            reply(request_id, action, path=relative, exists=target.is_file())
+            return
         if action == "list":
             folder = resolve_safe_relative(relative)
             if not folder.is_dir():
@@ -215,7 +299,7 @@ def handle(message):
             entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
             reply(request_id, action, path=relative or "", entries=entries[:2000], truncated=len(entries) > 2000)
         elif action == "read":
-            file_path = resolve_safe_relative(relative)
+            file_path = resolve_nofollow_target(relative)
             if not file_path.is_file():
                 raise ValueError("This path is not a file.")
             if file_path.stat().st_size > MAX_FILE_BYTES:
@@ -225,25 +309,63 @@ def handle(message):
                 text = raw.decode("utf-8")
                 if "\x00" in text:
                     raise UnicodeDecodeError("utf-8", raw, 0, 1, "binary content")
-                reply(request_id, action, path=relative, text=text, binary=False, size=len(raw))
+                reply(request_id, action, path=relative, text=text, binary=False, size=len(raw), mode=stat.S_IMODE(file_path.stat().st_mode))
             except UnicodeDecodeError:
                 reply(request_id, action, path=relative, text=None, binary=True, size=len(raw))
         elif action == "write":
             if sensitive_path(relative):
                 raise ValueError("Nimbus protects environment files and private credentials from edits.")
-            file_path = resolve_write_target(relative, create_parents=True)
-            if message.get("createOnly") and file_path.exists():
+            file_path = resolve_nofollow_target(relative, create_parents=True)
+            expected_exists = message.get("expectedExists")
+            if expected_exists is not None and not isinstance(expected_exists, bool):
+                raise ValueError("Invalid expected file state.")
+            exists_now = file_path.exists()
+            if expected_exists is False and exists_now:
+                raise ValueError("Conflict: the file appeared after the reviewed snapshot.")
+            if expected_exists is True and not exists_now:
+                raise ValueError("Conflict: the file was removed after the reviewed snapshot.")
+            if message.get("createOnly") and exists_now:
                 raise ValueError("A file with this name already exists.")
             raw = base64.b64decode(message.get("content", ""), validate=True)
             if len(raw) > MAX_FILE_BYTES:
                 raise ValueError("Files larger than 1 MB cannot be saved in the editor.")
-            mode = stat.S_IMODE(file_path.stat().st_mode) if file_path.exists() else 0o644
-            with tempfile.NamedTemporaryFile(dir=file_path.parent, prefix=".nimbus-", delete=False) as temporary:
-                temporary.write(raw)
-                temporary_path = Path(temporary.name)
-            os.chmod(temporary_path, mode)
-            os.replace(temporary_path, file_path)
+            expected_identity = None
+            if expected_exists is True:
+                expected_identity = verify_reviewed_preimage(file_path, True, message.get("expectedSha256"), message.get("expectedMode"))
+            mode = message.get("mode", stat.S_IMODE(file_path.stat().st_mode) if exists_now else 0o644)
+            if not isinstance(mode, int) or isinstance(mode, bool) or mode < 0 or mode > 0o777:
+                raise ValueError("Invalid file permissions.")
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=file_path.parent, prefix=".nimbus-", delete=False) as temporary:
+                    temporary.write(raw)
+                    temporary_path = Path(temporary.name)
+                os.chmod(temporary_path, mode)
+                if expected_exists is not None:
+                    latest_identity = verify_reviewed_preimage(file_path, expected_exists, message.get("expectedSha256"), message.get("expectedMode"))
+                    if expected_identity is not None and latest_identity != expected_identity:
+                        raise ValueError("Conflict: the reviewed path was replaced after the snapshot.")
+                    verify_reviewed_path_identity(file_path, latest_identity)
+                os.replace(temporary_path, file_path)
+                temporary_path = None
+            finally:
+                if temporary_path and temporary_path.exists():
+                    temporary_path.unlink()
             reply(request_id, action, path=relative, size=len(raw), modified=int(time.time()))
+        elif action == "delete":
+            if sensitive_path(relative):
+                raise ValueError("Nimbus protects environment files and private credentials from edits.")
+            file_path = resolve_nofollow_target(relative)
+            if not file_path.is_file():
+                raise ValueError("The file to delete does not exist.")
+            expected_exists = message.get("expectedExists")
+            if expected_exists is not None:
+                if expected_exists is not True:
+                    raise ValueError("Invalid reviewed delete precondition.")
+                expected_identity = verify_reviewed_preimage(file_path, True, message.get("expectedSha256"), message.get("expectedMode"))
+                verify_reviewed_path_identity(file_path, expected_identity)
+            file_path.unlink()
+            reply(request_id, action, path=relative)
         elif action == "edit":
             file_path = resolve_safe_relative(relative)
             if not file_path.is_file() or file_path.stat().st_size > MAX_FILE_BYTES:
