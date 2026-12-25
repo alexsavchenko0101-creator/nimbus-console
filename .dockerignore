@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+
+# Logs
+logs/
+*.log
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build output
+dist/
+release/
+releases/
+desktop/
+
+# Testing
+coverage/
+*.test.mjs
+
+# Misc
+.tmp/
+.cache/
+
+# Documentation
+*.md
+!README.md
+
+# CI/CD
+.github/

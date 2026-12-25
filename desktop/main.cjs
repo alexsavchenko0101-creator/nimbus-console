@@ -15,6 +15,7 @@ let mainWindow = null;
 let backendProcess = null;
 let backendOrigin = null;
 let isStopping = false;
+let backendReady = false;
 let authBrowserWindow = null;
 let backendControlToken = null;
 let sessionRefreshPromise = null;
@@ -318,11 +319,11 @@ async function waitForBackend(port) {
   const deadline = Date.now() + 15_000;
   let lastError = 'Локальная служба не запустилась.';
   while (Date.now() < deadline) {
-    if (backendProcess?.exitCode !== null && backendProcess?.exitCode !== undefined) {
-      throw new Error(`Локальная служба завершилась с кодом ${backendProcess.exitCode}.`);
+    if (backendProcess.exitCode !== null || backendProcess.signalCode !== null) {
+      throw new Error(`Локальная служба завершилась с кодом ${backendProcess.exitCode ?? backendProcess.signalCode}.`);
     }
     try {
-      const response = await fetch(url, { headers: { Origin: `http://127.0.0.1:${port}` } });
+      const response = await fetch(url, { headers: { Origin: `http://127.0.0.1:${port}` }, signal: AbortSignal.timeout(1500) });
       if (response.ok) return;
       lastError = `Локальная служба ответила с кодом ${response.status}.`;
     } catch (error) { lastError = error.message; }
@@ -703,13 +704,13 @@ async function startBackend() {
   const nodeBinary = getNodeBinary();
   const serverEntry = join(backendDirectory, 'server.mjs');
   await access(serverEntry, constants.R_OK);
-  if (app.isPackaged) await chmod(nodeBinary, 0o755);
+  if (app.isPackaged) await access(nodeBinary, constants.X_OK);
   const port = await reservePort();
   backendOrigin = `http://127.0.0.1:${port}`;
   backendControlToken = randomUUID();
   backendProcess = spawn(nodeBinary, [serverEntry], {
     cwd: backendDirectory,
-    env: { ...process.env, NODE_ENV: 'production', PORT: String(port), NIMBUS_CONTROL_TOKEN: backendControlToken },
+    env: { ...process.env, NODE_ENV: 'production', NIMBUS_LOG_DIR: app.getPath('logs'), PORT: String(port), NIMBUS_CONTROL_TOKEN: backendControlToken },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
@@ -719,7 +720,7 @@ async function startBackend() {
     if (!isStopping) dialog.showErrorBox('Nimbus Console не запустился', error.message);
   });
   backendProcess.once('exit', (code, signal) => {
-    if (!isStopping && mainWindow) {
+    if (!isStopping && backendReady) {
       dialog.showErrorBox('Локальная служба Nimbus остановилась', `Код завершения: ${code ?? signal ?? 'неизвестен'}.`);
       app.quit();
     }
@@ -739,7 +740,7 @@ async function startBackend() {
 }
 
 function stopBackend() {
-  if (!backendProcess || backendProcess.exitCode !== null) return Promise.resolve();
+  if (!backendProcess || backendProcess.exitCode !== null || backendProcess.signalCode !== null) return Promise.resolve();
   const child = backendProcess;
   return new Promise(resolve => {
     const timeout = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 5000);
@@ -749,6 +750,7 @@ function stopBackend() {
 }
 
 app.on('second-instance', () => {
+  if (!mainWindow && backendReady && !isStopping) return createWindow();
   if (!mainWindow) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
@@ -760,6 +762,8 @@ app.whenReady().then(async () => {
   try {
     await unlink(join(app.getPath('userData'), 'apinet-key.bin')).catch(error => { if (error.code !== 'ENOENT') console.error('Could not remove retired local APINET credential.'); });
     await startBackend();
+    if (isStopping) return;
+    backendReady = true;
     createWindow();
     const sessionTimer = setInterval(() => { void refreshStoredNimbusSession().catch(error => console.error('Nimbus session refresh failed:', error.message)); }, 12 * 60 * 60 * 1000);
     sessionTimer.unref?.();
@@ -770,7 +774,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0 && backendOrigin) createWindow();
+  if (BrowserWindow.getAllWindows().length === 0 && backendReady && !isStopping) createWindow();
 });
 
 app.on('window-all-closed', () => {
@@ -781,7 +785,7 @@ app.on('before-quit', event => {
   if (isStopping) return;
   isStopping = true;
   authBrowserWindow?.close();
-  if (!backendProcess || backendProcess.exitCode !== null) return;
+  if (!backendProcess || backendProcess.exitCode !== null || backendProcess.signalCode !== null) return;
   event.preventDefault();
   stopBackend().finally(() => app.quit());
 });

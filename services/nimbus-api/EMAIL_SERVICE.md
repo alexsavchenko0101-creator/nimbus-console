@@ -23,7 +23,7 @@ RESEND_API_KEY=re_xxxxxxxxxxxxx
 
 # Опциональные (используются значения по умолчанию)
 NIMBUS_EMAIL_FROM="Nimbus <noreply@nimbus.dev>"
-NIMBUS_APP_URL="https://nimbus.dev"
+NIMBUS_APP_URL="https://195.208.119.207"
 ```
 
 ### 3. Применение миграции
