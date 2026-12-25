@@ -640,8 +640,6 @@
 
 .chat-upload-previews button {
   position: absolute;
-  top: 4px;
-  right: 4px;
   width: 24px;
   height: 24px;
   border-radius: var(--radius-full);
@@ -655,9 +653,28 @@
   transition: all var(--transition-fast);
 }
 
-.chat-upload-previews button:hover {
+.chat-upload-previews button:last-child {
+  top: 4px;
+  right: 4px;
+}
+
+.chat-upload-previews button.image-edit-btn {
+  bottom: 4px;
+  left: 4px;
+  top: auto;
+  right: auto;
+}
+
+.chat-upload-previews button:last-child:hover {
   background: rgba(239, 68, 68, 0.9);
   border-color: var(--color-error);
+  transform: scale(1.1);
+}
+
+.chat-upload-previews button.image-edit-btn:hover {
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--color-bg-base);
+  border-color: var(--color-accent);
   transform: scale(1.1);
 }
 
@@ -1472,6 +1489,8 @@
   text-align: center;
 }
 
+.account-offline-start > .brand-mark { width: 64px; height: 64px; flex: none; }
+
 .account-offline-start h1 { margin: 4px 0 0; color: var(--color-text-primary); font-size: 22px; }
 .account-offline-start p { max-width: 420px; margin: 0 0 8px; color: var(--color-text-secondary); }
 
@@ -1609,3 +1628,58 @@
     min-width: 100px;
   }
 }
+
+.chat-progress {
+  margin: var(--space-3) 0;
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+.chat-progress summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.chat-progress ol {
+  list-style: none;
+  padding: 0 0 0 var(--space-3);
+  margin: var(--space-2) 0;
+  border-left: 1px solid var(--color-border-default);
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.chat-progress li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+.chat-progress-mark {
+  flex: 0 0 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.chat-progress-running .chat-progress-mark {
+  animation: chat-progress-pulse 1s ease-in-out infinite alternate;
+  background: var(--color-text-primary);
+}
+.chat-progress-failed .chat-progress-status { color: #ef8585; }
+.chat-progress-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-progress-status { font-size: 0.8rem; }
+@keyframes chat-progress-pulse { to { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-progress-running .chat-progress-mark { animation: none; }
+}
+
+.chat-progress-result { margin-top: var(--space-1); }
+.chat-progress-result p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.chat-action-rows { margin: var(--space-3) 0; color: var(--color-text-secondary); }
+.chat-action-row { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-1) 0; font-size: 0.875rem; }
+.chat-action-icon { flex: 0 0 1.15rem; text-align: center; font-family: monospace; }
+.chat-action-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-action-running .chat-action-icon { animation: chat-progress-pulse 1s ease-in-out infinite alternate; }
+.chat-action-failed { color: #ef8585; }
+.chat-action-result { flex-shrink: 0; }
+.chat-action-result summary { cursor: pointer; }
+.chat-action-result[open] { flex-shrink: 1; }
+.chat-action-result p { white-space: pre-wrap; overflow-wrap: anywhere; }
