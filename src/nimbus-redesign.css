@@ -25,7 +25,7 @@ body { background: var(--nimbus-ink); color: var(--nimbus-text); }
 
 /* Icon rail and project sidebar */
 .app-rail {
-  width: 62px; flex-basis: 62px; gap: 9px; padding: 13px 8px 12px;
+  width: 62px; flex-basis: 62px; gap: 9px; padding: 52px 8px 12px;
   background: rgba(10,12,17,.94); border-right: 1px solid rgba(255,255,255,.055);
   backdrop-filter: blur(24px);
 }

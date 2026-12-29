@@ -164,7 +164,7 @@ export class McpExtensions {
       this.#connections.delete(id);
       const disconnected = { ...entry, client: null };
       this.#connections.set(id, disconnected);
-      throw new Error(`${config.name}: ${entry.error}`);
+      throw new Error(`${config.name}: ${entry.error}`, { cause: error });
     }
   }
 

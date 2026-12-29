@@ -1,6 +1,7 @@
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert';
 import { createNimbusApi } from '../src/nimbus-api.mjs';
+import { createNimbusIdentity } from '../src/nimbus-identity.mjs';
 
 describe('Session security', () => {
   let app;
@@ -38,7 +39,8 @@ describe('Session security', () => {
   const mockIdentity = {
     authenticate: async (token) => {
       const session = sessions.get(token);
-      if (!session || session.expiresAt < Date.now()) return null;
+      const idleTimeoutMs = 14 * 86400_000;
+      if (!session || session.expiresAt < Date.now() || Date.now() - session.lastActivityAt >= idleTimeoutMs) return null;
       
       // Update last activity
       session.lastActivityAt = Date.now();
@@ -87,7 +89,7 @@ describe('Session security', () => {
 
     listSessions: async (userId) => {
       const userSessions = Array.from(sessions.values())
-        .filter(s => s.userId === userId && s.expiresAt > Date.now());
+        .filter(s => s.userId === userId && s.expiresAt > Date.now() && Date.now() - s.lastActivityAt < 14 * 86400_000);
       
       return userSessions.map(s => ({
         id: s.id,
@@ -134,7 +136,11 @@ describe('Session security', () => {
       modelRates: {}
     });
 
-    server = app.listen(0);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
     const address = server.address();
     baseUrl = `http://localhost:${address.port}`;
   });
@@ -165,6 +171,59 @@ describe('Session security', () => {
     assert.ok(session, 'Session should exist');
     assert.ok(session.ipAddress, 'Should store IP address');
     assert.strictEqual(session.userAgent, 'TestClient/1.0', 'Should store user agent');
+  });
+
+  it('rejects a session after 14 days without activity', async () => {
+    const loginResponse = await fetch(`${baseUrl}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'idle-user@test.com', password: 'valid-password' })
+    });
+    const { accessToken } = await loginResponse.json();
+    const session = sessions.get(accessToken);
+    session.lastActivityAt = Date.now() - 14 * 86400_000 - 1;
+
+    const response = await fetch(`${baseUrl}/v1/me`, {
+      headers: { 'Authorization': `Bearer ${accessToken}` }
+    });
+    assert.strictEqual(response.status, 401, 'Idle session should require login again');
+  });
+
+  it('rejects an idle database session through production identity authentication without refreshing it', async () => {
+    const lastActivityAt = new Date(Date.now() - 14 * 86400_000 - 1);
+    let activityRefreshes = 0;
+    const pool = {
+      connect: async () => ({ release() {} }),
+      query: async (sql, values) => {
+        if (sql.includes('SELECT u.*, s.id as session_id')) {
+          assert.match(sql, /s\.last_activity_at\s*>\s*now\(\)\s*-\s*\(\$2\s*\*\s*INTERVAL '1 day'\)/);
+          assert.strictEqual(values[1], 14, 'The production query should use the 14-day idle cutoff');
+
+          const idleCutoff = Date.now() - values[1] * 86400_000;
+          const isActive = lastActivityAt.getTime() > idleCutoff;
+          return {
+            rows: isActive ? [{
+              id: 'idle-user',
+              email: 'idle-user@test.com',
+              role: 'member',
+              email_verified: true,
+              created_at: new Date().toISOString(),
+              session_id: 42
+            }] : []
+          };
+        }
+
+        if (sql.includes('UPDATE nimbus_sessions SET last_activity_at')) activityRefreshes += 1;
+        return { rows: [] };
+      }
+    };
+    const identity = createNimbusIdentity(pool);
+
+    const user = await identity.authenticate('valid-test-access-token-123456');
+
+    assert.strictEqual(user, null, 'Production authentication should reject the expired session');
+    assert.strictEqual(activityRefreshes, 0, 'Rejected authentication must not refresh last_activity_at');
+    assert.strictEqual(lastActivityAt.getTime() < Date.now() - 14 * 86400_000, true, 'Fixture should be older than 14 days');
   });
 
   it('lists active sessions for authenticated user', async () => {

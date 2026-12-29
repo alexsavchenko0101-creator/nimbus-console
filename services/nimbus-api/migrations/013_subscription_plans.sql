@@ -1,0 +1,3 @@
+-- This migration is pending owner decision on pricing model.
+-- See PRICING_OPTIONS.md for available variants.
+-- Implementation will be added after owner selects Variant 1, 2, or 3.

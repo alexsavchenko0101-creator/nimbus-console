@@ -1,0 +1,8 @@
+node_modules/
+dist/
+logs/
+desktop/staging/
+coverage/
+package-lock.json
+.tmp/
+*.min.js

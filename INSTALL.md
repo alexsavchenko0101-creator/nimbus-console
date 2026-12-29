@@ -161,6 +161,14 @@ curl -I https://nimbus.yourdomain.com/install.sh
    npm run desktop:mac
    ```
 
+   Для AppImage выберите команду под архитектуру Linux-хоста и установленного Node.js. Для сборки `node-pty` нужны Python 3, Make и компилятор C++.
+   ```bash
+   npm run desktop:linux:x64    # Linux x86_64
+   npm run desktop:linux:arm64  # Linux aarch64
+   ```
+
+   Команда создаёт `release/Nimbus-Console-<версия>-<x64 или arm64>.AppImage` без публикации. Внутри образа electron-builder создаёт `nimbus-console.desktop` из `build.linux.desktop.entry`.
+
 2. Скопируйте в `releases/`:
    ```bash
    cp release/*.dmg releases/

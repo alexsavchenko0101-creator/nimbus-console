@@ -193,6 +193,9 @@ if [[ "$email_verified_column_present" != "t" ]]; then
   apply_migration 012_email_verification.sql
 fi
 apply_migration 013_session_security.sql
+apply_migration 014_improve_payments.sql
+apply_migration 015_project_trackers.sql
+apply_migration 016_wallet_transaction_history.sql
 docker compose build api
 deployment_switched=true
 docker compose up -d api

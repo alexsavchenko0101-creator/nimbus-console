@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
+import { once } from 'node:events';
 import express from 'express';
 import { createNimbusApi } from '../src/nimbus-api.mjs';
 
@@ -22,6 +23,7 @@ describe('Email verification requirement on protected endpoints', () => {
       }
       return null;
     },
+    verifyEmail: async token => ({ success: true, email: `${token}@test.com` }),
     reserveModelRequest: async (options) => {
       return { 
         reservationId: 'test-reservation-id',
@@ -53,9 +55,10 @@ describe('Email verification requirement on protected endpoints', () => {
       }
     });
 
-    server = app.listen(0);
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const address = server.address();
-    baseUrl = `http://localhost:${address.port}`;
+    baseUrl = `http://127.0.0.1:${address.port}`;
   });
 
   after(() => {
@@ -89,6 +92,36 @@ describe('Email verification requirement on protected endpoints', () => {
     
     const body = await response.json();
     assert.match(body.error, /Подтвердите email/, 'Error message should mention email verification');
+  });
+
+  it('allows the configured Nimbus app origin to call email verification', async () => {
+    const appOrigin = new URL(process.env.NIMBUS_APP_URL || 'https://195.208.119.207').origin;
+    const preflight = await fetch(`${baseUrl}/v1/auth/verify-email`, {
+      method: 'OPTIONS',
+      headers: { Origin: appOrigin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' }
+    });
+    assert.strictEqual(preflight.status, 204);
+    assert.strictEqual(preflight.headers.get('access-control-allow-origin'), appOrigin);
+
+    const response = await fetch(`${baseUrl}/v1/auth/verify-email`, {
+      method: 'POST',
+      headers: { Origin: appOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'valid-token' })
+    });
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers.get('access-control-allow-origin'), appOrigin);
+  });
+
+  it('does not grant email verification CORS access to other origins', async () => {
+    const appOrigin = new URL(process.env.NIMBUS_APP_URL || 'https://195.208.119.207').origin;
+    const untrustedOrigin = new URL(appOrigin);
+    untrustedOrigin.port = untrustedOrigin.port === '65534' ? '65533' : '65534';
+    const response = await fetch(`${baseUrl}/v1/auth/verify-email`, {
+      method: 'OPTIONS',
+      headers: { Origin: untrustedOrigin.origin, 'Access-Control-Request-Method': 'POST' }
+    });
+    assert.strictEqual(response.status, 404);
+    assert.strictEqual(response.headers.get('access-control-allow-origin'), null);
   });
 
   it('unverified member cannot access /v1/images/models', async () => {

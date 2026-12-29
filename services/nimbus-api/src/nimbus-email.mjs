@@ -5,7 +5,7 @@
 
 const EMAIL_FROM = process.env.NIMBUS_EMAIL_FROM || 'Nimbus <noreply@nimbus.dev>';
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
-const APP_URL = process.env.NIMBUS_APP_URL || 'https://nimbus.dev';
+const APP_URL = process.env.NIMBUS_APP_URL || 'https://195.208.119.207';
 
 function escapeHtml(text) {
   const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };

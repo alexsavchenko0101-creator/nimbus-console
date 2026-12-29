@@ -9,6 +9,8 @@
 
 The production server already has its public HTTPS proxy. Keep TLS termination in that proxy; `deploy/nginx.conf` is an optional plain HTTP proxy template for a fresh server without an existing proxy.
 
+The app origin used for authentication CORS and email links defaults to `https://195.208.119.207`, matching this deployment. If the public URL changes, set `NIMBUS_APP_URL` to the new HTTPS origin in the service environment so password reset and email verification links stay aligned with the frontend.
+
 ## First-time setup
 
 ```bash

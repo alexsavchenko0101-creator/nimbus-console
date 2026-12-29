@@ -5,6 +5,40 @@ import { createCasheraPayments } from './cashera-payments.mjs';
 import { createNimbusBackgroundJobs } from './nimbus-background-jobs.mjs';
 import { createApinetOwnerBalanceReader } from './apinet-owner-balance.mjs';
 
+const chatIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const cursorTimestamp = /^(\d{4}-\d{2}-\d{2})[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-5])(?::[0-5]\d)?)$/;
+
+function parseChatCursor(value) {
+  if (typeof value !== 'string' || !/^[\w-]{1,512}$/.test(value)) return null;
+  try {
+    const bytes = Buffer.from(value, 'base64url');
+    if (bytes.toString('base64url') !== value) return null;
+    const { updatedAt, id } = JSON.parse(bytes.toString('utf8'));
+    if (typeof id !== 'string' || !chatIdPattern.test(id)) return null;
+    const day = typeof updatedAt === 'string' && cursorTimestamp.exec(updatedAt)?.[1];
+    if (!day || day.startsWith('0000') || new Date(day).toISOString().slice(0, 10) !== day) return null;
+    return { updatedAt, id };
+  } catch { return null; }
+}
+
+function chatSummary(row) {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    profileId: row.profile_id,
+    title: row.title,
+    model: row.model,
+    permissionMode: row.permission_mode,
+    remoteSessionId: row.remote_session_id,
+    createdAt: new Date(row.created_at).getTime(),
+    updatedAt: new Date(row.updated_at).getTime()
+  };
+}
+
+function chatDetail(row) {
+  return { ...chatSummary(row), apiMessages: row.api_messages, messages: row.messages };
+}
+
 function bearer(req) {
   const value = req.get('Authorization') || '';
   return value.startsWith('Bearer ') ? value.slice(7).trim() : '';
@@ -108,6 +142,30 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
     res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.use([
+    '/v1/auth/verify-email',
+    '/v1/auth/forgot-password',
+    '/v1/auth/reset-password'
+  ], (req, res, next) => {
+    let appOrigin;
+    try { appOrigin = new URL(process.env.NIMBUS_APP_URL || 'https://195.208.119.207').origin; }
+    catch { appOrigin = 'https://195.208.119.207'; }
+    const requestOrigin = req.get('Origin');
+    if (requestOrigin === appOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', appOrigin);
+      res.setHeader('Vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        return res.sendStatus(204);
+      }
+    } else if (req.method === 'OPTIONS') {
+      // Express otherwise answers OPTIONS automatically for the POST route,
+      // which makes an untrusted preflight look successful despite no CORS grant.
+      return res.sendStatus(404);
+    }
     next();
   });
   const fail = (res, status, message, details = {}) => res.status(status).json({ error: message, ...details });
@@ -504,30 +562,49 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
     if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
     try {
       const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : null;
-      let query = 'SELECT id, project_id, profile_id, title, model, permission_mode, remote_session_id, api_messages, messages, created_at, updated_at FROM nimbus_chats WHERE user_id = $1';
+      const requestedLimit = Number(req.query.limit);
+      const limit = Number.isInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 50;
+      const cursor = parseChatCursor(req.query.cursor);
+      if (req.query.cursor != null && !cursor) return fail(res, 400, 'Некорректный курсор списка чатов.');
+      let query = 'SELECT id, project_id, profile_id, title, model, permission_mode, remote_session_id, created_at, updated_at, updated_at::text AS cursor_updated_at FROM nimbus_chats WHERE user_id = $1';
       const params = [req.user.id];
       if (projectId) {
         query += ' AND project_id = $2';
         params.push(projectId);
       }
-      query += ' ORDER BY updated_at DESC';
+      if (cursor) {
+        params.push(cursor.updatedAt, cursor.id);
+        query += ` AND (updated_at, id) < ($${params.length - 1}, $${params.length})`;
+      }
+      params.push(limit + 1);
+      query += ` ORDER BY updated_at DESC, id DESC LIMIT $${params.length}`;
       const result = await pool.query(query, params);
-      res.json({ chats: result.rows.map(row => ({
-        id: row.id,
-        projectId: row.project_id,
-        profileId: row.profile_id,
-        title: row.title,
-        model: row.model,
-        permissionMode: row.permission_mode,
-        remoteSessionId: row.remote_session_id,
-        apiMessages: row.api_messages,
-        messages: row.messages,
-        createdAt: new Date(row.created_at).getTime(),
-        updatedAt: new Date(row.updated_at).getTime()
-      })) });
+      const hasMore = result.rows.length > limit;
+      const rows = result.rows.slice(0, limit);
+      const chats = rows.map(chatSummary);
+      const last = rows.at(-1);
+      const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({ updatedAt: last.cursor_updated_at, id: last.id })).toString('base64url') : null;
+      res.json({ chats, nextCursor, hasMore });
     } catch (error) {
       console.error('Failed to fetch chats:', error);
       fail(res, 500, 'Не удалось загрузить чаты.');
+    }
+  });
+
+  app.get('/v1/chats/:id', auth, requireEmailVerified, async (req, res) => {
+    if (!pool) return fail(res, 503, 'Хранилище чатов не подключено.');
+    if (!chatIdPattern.test(req.params.id)) return fail(res, 400, 'Некорректный ID чата.');
+    try {
+      const result = await pool.query(
+        'SELECT id, project_id, profile_id, title, model, permission_mode, remote_session_id, api_messages, messages, created_at, updated_at FROM nimbus_chats WHERE user_id = $1 AND id = $2',
+        [req.user.id, req.params.id]
+      );
+      const row = result.rows[0];
+      if (!row) return fail(res, 404, 'Чат не найден.');
+      res.json(chatDetail(row));
+    } catch (error) {
+      console.error('Failed to fetch chat:', error);
+      fail(res, 500, 'Не удалось загрузить чат.');
     }
   });
 
@@ -1065,6 +1142,24 @@ export function createNimbusApi({ identity, pool = null, modelRateStore = null, 
       const payments = await identity.listPayments(req.user.id);
       res.json({ payments });
     } catch (error) { fail(res, 500, 'Не удалось загрузить историю платежей.'); }
+  });
+
+  // Each account can read only its own wallet ledger. The user ID always comes
+  // from the authenticated session, never from request parameters.
+  app.get('/v1/account/transactions', auth, async (req, res) => {
+    const rawLimit = req.query.limit;
+    const limit = rawLimit === undefined ? 100 : Number(rawLimit);
+    const snapshotId = req.query.snapshotId === undefined ? null : String(req.query.snapshotId);
+    const beforeId = req.query.beforeId === undefined ? null : String(req.query.beforeId);
+    const validId = value => value === null || (/^(0|[1-9]\d{0,18})$/.test(value) && BigInt(value) <= 9_223_372_036_854_775_807n);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 250 || !validId(snapshotId) || !validId(beforeId)) return fail(res, 400, 'Некорректный диапазон истории операций.');
+    try {
+      const history = await identity.listWalletTransactions(req.user.id, { limit, snapshotId, beforeId });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(history);
+    } catch (error) {
+      fail(res, 500, 'Не удалось загрузить историю операций.');
+    }
   });
 
   function applyUserMarkup(model, user) {
